@@ -39,10 +39,38 @@ Flags: `--sources-only`, `--no-run` (stop once the stack is up), `--scenarios` (
 
 ## Docker
 
+From the repository root:
+
 ```
 docker build -t getcash-sb-e2e snowbridge-poc
-docker run --rm --memory 12g -v "$PWD/out:/out" getcash-sb-e2e
+docker run --rm --memory 12g -v "$PWD/snowbridge-poc/out:/out" getcash-sb-e2e
 ```
+
+**macOS with Colima:** Homebrew's `docker` has no buildx plugin, so `docker build` falls back to the legacy builder and
+fails with `the --mount option requires BuildKit`. Colima's default builder also did not reuse layers between builds and
+pruned the cargo cache. Install buildx once, create a builder that never garbage-collects, and build with it:
+
+```
+brew install docker-buildx
+mkdir -p ~/.docker/cli-plugins
+ln -sfn "$(brew --prefix)/opt/docker-buildx/bin/docker-buildx" ~/.docker/cli-plugins/docker-buildx
+docker buildx create --name gc-builder --driver docker-container --buildkitd-config snowbridge-poc/docker/buildkitd.toml
+docker buildx build --builder gc-builder --load -t getcash-sb-e2e snowbridge-poc
+docker run --rm --memory 12g -v "$PWD/snowbridge-poc/out:/out" getcash-sb-e2e
+```
+
+Tested on a Colima VM with 8 CPUs, 14 GB of memory and a 150 GB disk (`colima start --cpu 8 --memory 14 --disk 150`).
+
+To watch the chains in polkadot.js Apps, publish the ports and keep the stack up after the run with `--stay`
+(`--stay --no-run` only starts the stack):
+
+```
+docker run --rm --memory 12g -p 8545:8545 -p 9944:9944 -p 11144:11144 -p 12144:12144 -v "$PWD/snowbridge-poc/out:/out" getcash-sb-e2e --stay
+```
+
+Then open https://polkadot.js.org/apps/?rpc=ws://127.0.0.1:12144#/explorer for Asset Hub (Bridge Hub `11144`, relay
+chain `9944`); Ethereum's JSON-RPC is `http://127.0.0.1:8545`. `docker stop` ends it. The nodes bind their RPC to
+localhost inside the container, so `docker/expose.mjs` forwards those ports from the container's own address.
 
 The image holds everything the flow needs: the fast-runtime polkadot binaries, the patched Snowbridge with its contracts,
 relayer and web packages built, lodestar, geth, Foundry, solc, Node and the POC. The container runs `setup.sh` (arguments
@@ -52,18 +80,8 @@ stack's logs to `/out`. Inside, `GC_NO_NIX=1` replaces the Nix shell and the mem
 
 The first build compiles polkadot-sdk at `-j 2` and solc 0.8.30 from source (there is no official linux-arm64 binary
 before 0.8.31): about two hours on an 8-CPU Apple silicon VM. The image is 8.1 GB and the build cache about 47 GB, kept
-so that a POC change rebuilds only the last stage, in seconds. Keep 60 GB free on the host: a VM's disk file grows and does not
-shrink on its own, and a host that runs out of disk corrupts the VM's filesystems.
-
-On Colima the default builder did not reuse layers between builds and pruned the cargo cache, so build with a
-`docker-container` builder that never garbage-collects:
-
-```
-docker buildx create --name gc-builder --driver docker-container --buildkitd-config snowbridge-poc/docker/buildkitd.toml
-docker buildx build --builder gc-builder --load -t getcash-sb-e2e snowbridge-poc
-```
-
-Without the buildx plugin on the host, run these inside the VM (`colima ssh -- docker buildx ...`).
+so that a POC change rebuilds only the last stage, in seconds. Keep 60 GB free on the host: a VM's disk file grows and
+does not shrink on its own, and a host that runs out of disk corrupts the VM's filesystems.
 
 ## Reuse existing checkouts
 

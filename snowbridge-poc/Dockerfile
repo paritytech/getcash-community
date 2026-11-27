@@ -1,5 +1,5 @@
 # Runs the whole POC e2e suite in one container; see the Docker section of README.md.
-# Build: docker build -t getcash-sb-e2e snowbridge-poc      Run: docker run --rm --memory 12g -v "$PWD/out:/out" getcash-sb-e2e
+# Build: docker build -t getcash-sb-e2e snowbridge-poc      Run: docker run --rm --memory 12g -v "$PWD/snowbridge-poc/out:/out" getcash-sb-e2e
 
 ARG GETH_VERSION=v1.17.1
 ARG SOLC_VERSION=0.8.30
