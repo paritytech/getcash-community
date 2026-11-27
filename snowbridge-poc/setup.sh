@@ -32,6 +32,8 @@ stack, register the TEST token, deploy, swap in the patched relayer and run the 
   --sources-only     stop after the checkouts (and the lodestar build) are ready
   --no-run           stop after the stack is up
   --scenarios        only run S1-S6 again on a running stack
+  --demo             the full flow up to the patched relayer, then the live demo in the foreground until SIGINT or SIGTERM
+                     (a stack that is up and a deployment that matches the chain are reused)
   --stop             stop the stack
   --restart          stop the stack, then do the full flow on a fresh one
   --revert-relayer   put the stock relayer back on the running stack
@@ -49,7 +51,7 @@ Environment (all optional):
 EOF
 }
 
-SOURCES_ONLY=0 NO_RUN=0 SCENARIOS_ONLY=0 STOP=0 RESTART=0 REVERT=0
+SOURCES_ONLY=0 NO_RUN=0 SCENARIOS_ONLY=0 STOP=0 RESTART=0 REVERT=0 DEMO=0
 parse_args() {
   local arg count=0
   for arg in "$@"; do
@@ -58,6 +60,7 @@ parse_args() {
       --sources-only) SOURCES_ONLY=1 ;;
       --no-run) NO_RUN=1 ;;
       --scenarios) SCENARIOS_ONLY=1 ;;
+      --demo) DEMO=1 ;;
       --stop) STOP=1 ;;
       --restart) RESTART=1 ;;
       --revert-relayer) REVERT=1 ;;
@@ -66,6 +69,7 @@ parse_args() {
     esac
   done
   if (( STOP + REVERT + SCENARIOS_ONLY > 0 && count > 1 )); then die "--stop, --revert-relayer and --scenarios take no other flag"; fi
+  if (( DEMO && SOURCES_ONLY + NO_RUN > 0 )); then die "--demo cannot be combined with --sources-only or --no-run"; fi
 }
 
 abspath() { (cd -P "$1" && pwd); }
@@ -397,7 +401,29 @@ run_flow() {
   say "patched relayer"
   pnpm_in e2e run relayer swap
 
-  run_scenarios
+  if (( DEMO )); then run_demo; else run_scenarios; fi
+}
+
+# Runs in the background and in a process group of its own: bash holds a signal back until a foreground command ends. Node runs
+# the demo itself, without pnpm or the tsx CLI in between, so the signal reaches it and it stops its services; whatever is left
+# of the group 15 seconds later is killed.
+run_demo() {
+  say "live demo (SIGINT or SIGTERM ends it; the stack stays up)"
+  local pid status=0 signalled=0 waited=0
+  set -m
+  (cd "$E2E_DIR" && exec node --import tsx src/demo.ts) </dev/null &
+  pid=$!
+  set +m
+  trap 'signalled=1; kill -TERM "$pid" 2>/dev/null || true' INT TERM
+  wait "$pid" || status=$?
+  if (( signalled )); then
+    while kill -0 "$pid" 2>/dev/null && (( waited < 30 )); do sleep 0.5 || true; waited=$((waited + 1)); done
+    kill -KILL -- "-$pid" 2>/dev/null || true
+    status=0
+    wait "$pid" || status=$?
+  fi
+  trap - INT TERM
+  if (( status != 0 )); then die "the demo ended with exit $status"; fi
 }
 
 run_scenarios() {

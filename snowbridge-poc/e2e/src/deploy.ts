@@ -8,7 +8,6 @@ import type { Deployment as PoolDeployment } from "../../assethub/src/deployment
 import { deployerClient, snowbridgeContracts } from "../../assethub/src/ethereum";
 import { quoteDelivery } from "../../assethub/src/fees";
 import { ethereumSenderAccount, reviveAddress } from "../../assethub/src/location";
-import { submitCall } from "../../assethub/src/revive";
 import { assembleClaimer, assembleXcm, type Template } from "../../assethub/src/template";
 import { chain, publicClient, sendEth, walletFor } from "./chains";
 import {
@@ -24,7 +23,7 @@ import {
 import type { E2eDeployment } from "./deployment";
 import { generateKeys, identities, writeKeys } from "./keys";
 import { checkPoolImmutables } from "./poolCheck";
-import { signWithRetry } from "./substrate";
+import { callWithRetry, signWithRetry } from "./substrate";
 import { fundTestOnAssetHub } from "./testToken";
 
 const factoryAbi = parseAbi(["function ROUTER() view returns (address)", "function REGISTRY() view returns (address)"]);
@@ -197,8 +196,8 @@ async function main() {
     step("put TEST into the pool for the payer");
     const poolAbi = (JSON.parse(readFileSync(POOL_ARTIFACT, "utf8")) as { abi: Abi }).abi;
     await fundTestOnAssetHub(api, token, who.payer.ss58, payerPoolFunds, forceBridge);
-    const approved = await submitCall(api, who.payer.pair, pool.tokenErc20, encodeFunctionData({ abi: erc20Abi, functionName: "approve", args: [pool.pool, payerPoolFunds] }));
-    const added = await submitCall(api, who.payer.pair, pool.pool, encodeFunctionData({ abi: poolAbi, functionName: "addFunds", args: [token, payerPoolFunds] }));
+    const approved = await callWithRetry(api, who.payer.pair, pool.tokenErc20, encodeFunctionData({ abi: erc20Abi, functionName: "approve", args: [pool.pool, payerPoolFunds] }));
+    const added = await callWithRetry(api, who.payer.pair, pool.pool, encodeFunctionData({ abi: poolAbi, functionName: "addFunds", args: [token, payerPoolFunds] }));
     console.log(`  approve ${approved.extrinsicHash}, addFunds ${added.extrinsicHash} (block ${added.blockHash})`);
 
     step("write the deployment");

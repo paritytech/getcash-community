@@ -15,13 +15,14 @@ export type PoolEvent = {
 
 export const poolAbi = (): Abi => (JSON.parse(readFileSync(POOL_ARTIFACT, "utf8")) as { abi: Abi }).abi;
 
-// Follows the pool's events block by block from the head at the time it starts.
+// Follows the pool's events block by block from the head at the time it starts. A block that fails to read is read again, while
+// waitFor fails on the first failure.
 export class PoolWatcher {
   readonly events: PoolEvent[] = [];
+  failure: unknown;
   private cursor = 0;
   private running = false;
   private loop: Promise<void> | undefined;
-  private failure: unknown;
 
   constructor(
     private readonly api: Api,
@@ -67,7 +68,6 @@ export class PoolWatcher {
         for (; this.cursor < head; this.cursor++) await this.scan(this.cursor + 1);
       } catch (error) {
         this.failure = error;
-        return;
       }
       await new Promise((resolve) => setTimeout(resolve, 1_000));
     }

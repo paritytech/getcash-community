@@ -34,8 +34,8 @@ starts the stack, registers the TEST token, deploys, swaps in the patched relaye
 The result is written to `e2e/RESULTS.md`.
 
 Flags: `--sources-only`, `--no-run` (stop once the stack is up), `--scenarios` (S1-S6 again on the running stack),
-`--stop`, `--restart` (fresh stack, then the full flow), `--revert-relayer`, `-h`. A scenarios run spends part of
-`//Alice`'s bridged TEST; after a few reruns use `--restart`.
+`--demo` (the [live demo](#live-demo) instead of S1-S6), `--stop`, `--restart` (fresh stack, then the full flow),
+`--revert-relayer`, `-h`. A scenarios run spends part of `//Alice`'s bridged TEST; after a few reruns use `--restart`.
 
 ## Docker
 
@@ -82,6 +82,65 @@ The first build compiles polkadot-sdk at `-j 2` and solc 0.8.30 from source (the
 before 0.8.31): about two hours on an 8-CPU Apple silicon VM. The image is 8.1 GB and the build cache about 47 GB, kept
 so that a POC change rebuilds only the last stage, in seconds. Keep 60 GB free on the host: a VM's disk file grows and
 does not shrink on its own, and a host that runs out of disk corrupts the VM's filesystems.
+
+## Live demo
+
+For a presenter. A user sends TEST from MetaMask on the local Ethereum to their deposit address. Seconds later the user's
+Asset Hub account (`//Dave`, which polkadot.js Apps lists by name) is paid by the pool (**Fronted**). About two minutes
+later the Snowbridge message settles and the payer is repaid (**Settled**). A stranger's own Gateway message can be shown
+being skipped by our relayer.
+
+```
+docker run --rm --name gc-demo --stop-timeout 60 --memory 12g -p 8545:8545 -p 9944:9944 -p 11144:11144 -p 12144:12144 -v "$PWD/snowbridge-poc/out:/out" getcash-sb-e2e --demo
+```
+
+The stack takes about 5 minutes and the deploy about 5 more. The container then prints the instructions and a live
+timeline, one line per event, and runs until `docker stop gc-demo` (or Ctrl-C when attached); the stop timeout leaves time
+to copy the logs to `out/`. Without Docker, `snowbridge-poc/setup.sh --demo` does the same; a stack that is already up
+and a deployment that matches the chain are reused, so a restart takes about a minute.
+
+The demo's wallet (the owner's private key, a local dev key that is never printed) sits next to the deposit address, the
+TEST token address, Dave's SS58 address and the per-deposit fronting cap in `snowbridge-poc/out/wallet.json` with Docker,
+`snowbridge-poc/e2e/data/demo/wallet.json` without, mode 0600. Without Docker it stays the same while the deployment does.
+Every `docker run` deploys on a fresh chain, so the account is imported again; the network stays in MetaMask.
+
+**MetaMask**
+
+1. Add a network: RPC URL `http://127.0.0.1:8545`, chain ID `11155111`, currency ETH. MetaMask files it under Sepolia as
+   an extra RPC; select that one.
+2. Import an account from `privateKey` in the wallet file. It holds 1000 TEST and 1 ETH.
+3. Import the token at `tokenAddress` (TEST, 18 decimals).
+4. Send TEST to `depositAddress`. Up to the cap (150 TEST) the pool fronts the payout: Dave is paid within seconds. Above
+   it (for example 300 TEST) nothing is fronted and Dave is paid when the message is delivered.
+
+At most 400 TEST is fronted and not yet settled at a time, so a third 150 TEST deposit within two minutes is paid on
+delivery. Transfers made before one trigger count as one deposit. The local miner includes only transactions with a
+priority fee of at least 0.001 gwei; if a MetaMask transaction stays pending, use Speed up or raise the fee.
+
+**polkadot.js Apps** on Asset Hub, `ws://127.0.0.1:12144`:
+[accounts](https://polkadot.js.org/apps/?rpc=ws://127.0.0.1:12144#/accounts) lists Dave, and
+[explorer](https://polkadot.js.org/apps/?rpc=ws://127.0.0.1:12144#/explorer) shows the events of each block. Dave's TEST
+balance is `foreignAssets.account(<TEST location>, <Dave>)`; in Developer > JavaScript:
+
+```js
+(await api.query.foreignAssets.account({ parents: 2, interior: { X2: [{ GlobalConsensus: { Ethereum: { chainId: 11155111 } } }, { AccountKey20: { network: null, key: "<tokenAddress>" } }] } }, "<daveSs58>")).toHuman()
+```
+
+**The timeline** (`docker logs -f` when the container runs detached) has one line per event for every deposit to a
+registered address: the transfer, the trigger transaction with its Gateway nonce, the relayer batching that nonce (or, for
+a stranger's message, skipping it as "not ours"), `FRONTED` and `SETTLED` with the seconds since the transfer.
+
+**Without MetaMask**, from another terminal, one at a time (both may use the deployer key):
+
+```
+docker exec gc-demo pnpm --dir e2e run demo:send 100     # TEST from the demo wallet to the deposit address
+docker exec gc-demo pnpm --dir e2e run demo:stranger     # a stranger's direct Gateway message, skipped by our relayer
+```
+
+What is local and faster than mainnet: the beacon slots last 1 second instead of 12, so Ethereum finalizes in about a
+minute instead of about 13 minutes and a message settles in about two minutes, where mainnet takes 16 minutes or more.
+The user is paid in seconds either way: the pool pays from its own funds once the trigger transaction has two
+confirmations, and the delivery only repays it.
 
 ## Reuse existing checkouts
 

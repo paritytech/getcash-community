@@ -1,18 +1,14 @@
-import { encodeAbiParameters, keccak256, parseAbi, type Address, type Hex } from "viem";
-import { accountLocation } from "../../../assethub/src/location";
-import { signedOriginNetwork } from "../../../assethub/src/network";
-import { depositAll, encodeVersionedXcm } from "../../../assethub/src/xcm";
+import { encodeAbiParameters, keccak256, type Address, type Hex } from "viem";
 import { factoryAbi, forwarderAbi, registryAbi } from "../../../services/src/common/abi";
 import { loadForwarderCreationCode } from "../../../services/src/common/artifacts";
 import { connect as connectEthereum, deriveUser, predictDepositAddress } from "../../../services/src/user";
 import { publicClient, tokenAbi, waitFor } from "../chains";
 import { ETHEREUM_RPC } from "../config";
+import { sendDirectGatewayMessage } from "../directMessage";
 import { acceptedIn } from "../gateway";
 import { ONE, balanceOf, fundOwner, payoutRecord, same } from "../harness";
 import type { Scenario } from "../report";
 import { notOursEvidence, type M3 } from "./evidence";
-
-const gatewayAbi = parseAbi(["function v2_sendMessage(bytes xcm, bytes[] assets, bytes claimer, uint128 executionFee, uint128 relayerFee) payable"]);
 
 export type Stranger = { name: string; nonce: bigint; tx: Hex; ss58: string; depositId?: bigint };
 export type Strangers = { a: Stranger; b: Stranger; sentAt: number };
@@ -22,23 +18,10 @@ const WINDOW_MS = 6 * 60_000;
 // 4a: an EOA calls the Gateway itself, so the message's origin is that EOA and not the router.
 async function directGatewayMessage(m: M3, s: Scenario): Promise<Stranger> {
   const { ctx } = m;
-  const user = deriveUser(`e2e-${ctx.runId}-stranger-a`);
-  const amount = 5n * ONE;
-  await fundOwner(ctx, user.owner.address, amount);
-  const connection = await connectEthereum(ETHEREUM_RPC, user.owner);
-  const approved = await connection.walletClient.writeContract({ address: ctx.dep.token, abi: tokenAbi, functionName: "approve", args: [ctx.dep.gateway, amount] } as never);
-  await publicClient.waitForTransactionReceipt({ hash: approved });
-
-  const xcm = encodeVersionedXcm(ctx.api, [depositAll(user.assetHubAccount)]);
-  const claimer = ctx.api.createType("StagingXcmV5Location", accountLocation(user.assetHubAccount, await signedOriginNetwork(ctx.api))).toHex();
-  const asset = encodeAbiParameters([{ type: "uint8" }, { type: "address" }, { type: "uint128" }], [0, ctx.dep.token, amount]);
-  const executionFee = BigInt(ctx.dep.executionFeeWei);
-  const tx = await connection.walletClient.writeContract({ address: ctx.dep.gateway, abi: gatewayAbi, functionName: "v2_sendMessage", args: [xcm, [asset], claimer, executionFee, 0n], value: executionFee });
-  const receipt = await publicClient.waitForTransactionReceipt({ hash: tx });
-  const accepted = acceptedIn(receipt, ctx.dep.gateway);
+  const { user, tx, blockNumber, accepted } = await sendDirectGatewayMessage(ctx.dep, ctx.api, `e2e-${ctx.runId}-stranger-a`, 5n * ONE);
   s.ref("4a Gateway tx", tx);
   s.ref("4a Gateway nonce", accepted.nonce);
-  s.ref("4a Ethereum block", receipt.blockNumber);
+  s.ref("4a Ethereum block", blockNumber);
   s.check("4a: the message's origin is the stranger's own account, not the router, and its relayer fee is 0", same(accepted.origin, user.owner.address) && !same(accepted.origin, ctx.dep.router) && accepted.relayerFee === 0n, `origin ${accepted.origin}`);
   return { name: "4a direct Gateway message", nonce: accepted.nonce, tx, ss58: user.assetHubAddress };
 }

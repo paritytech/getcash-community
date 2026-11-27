@@ -4,6 +4,9 @@
   "private": true,
   "type": "module",
   "scripts": {
+    "demo": "tsx src/demo.ts",
+    "demo:send": "tsx src/demo/send.ts",
+    "demo:stranger": "tsx src/demo/stranger.ts",
     "deploy": "tsx src/deploy.ts",
     "e2e": "tsx src/run.ts",
     "relayer": "tsx src/relayer.ts",

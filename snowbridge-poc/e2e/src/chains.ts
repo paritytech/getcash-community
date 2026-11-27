@@ -1,6 +1,7 @@
 import { createPublicClient, createWalletClient, defineChain, http, parseAbi, type Address, type Hex } from "viem";
 import type { PrivateKeyAccount } from "viem/accounts";
 import { ETHEREUM_RPC } from "./config";
+import type { Api } from "./substrate";
 
 export const chain = defineChain({
   id: 11155111,
@@ -40,7 +41,7 @@ export async function sendEth(wallet: { sendTransaction(request: { to: Address; 
   return hash;
 }
 
-export async function freeBalance(api: { query: { system: { account: (account: string) => Promise<unknown> } } }, account: string): Promise<bigint> {
+export async function freeBalance(api: Api, account: string): Promise<bigint> {
   const info = (await api.query.system.account(account)) as unknown as { data: { free: { toBigInt(): bigint } } };
   return info.data.free.toBigInt();
 }

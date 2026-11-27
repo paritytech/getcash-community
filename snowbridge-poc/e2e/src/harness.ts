@@ -72,10 +72,13 @@ export function withDeployer<T>(job: () => Promise<T>): Promise<T> {
 }
 
 export const triggerEnvText = (key: Hex) => `TRIGGER_KEY=${key}\n`;
+export const triggerStateFile = (runDir: string) => join(runDir, "trigger-state.json");
 
-// Starts the Asset Hub watcher and both services from source. The trigger key lives only in an env file the trigger service
-// re-reads on SIGHUP; the payout service gets neither the key nor a default env file.
-export async function createContext(runId: string, runDir: string): Promise<Ctx> {
+export type ServicePorts = { trigger: number; payout: number };
+
+// Starts the Asset Hub watcher and both services from source, on free ports unless `ports` names them. The trigger key lives only in
+// an env file the trigger service re-reads on SIGHUP; the payout service gets neither the key nor a default env file.
+export async function createContext(runId: string, runDir: string, ports?: ServicePorts): Promise<Ctx> {
   mkdirSync(runDir, { recursive: true });
   const dep = readDeployment();
   const keys = readKeys();
@@ -85,8 +88,8 @@ export async function createContext(runId: string, runDir: string): Promise<Ctx>
   const triggerEnvFile = join(runDir, "trigger.env");
   writeFileSync(triggerEnvFile, triggerEnvText(keys.triggerKey), { mode: 0o600 });
   const noEnvFile = join(runDir, "no-env-file");
-  const triggerPort = await freePort();
-  const payoutPort = await freePort();
+  const triggerPort = ports?.trigger ?? (await freePort());
+  const payoutPort = ports?.payout ?? (await freePort());
   const trigger = await startService(
     "trigger",
     "src/trigger/main.ts",
@@ -99,7 +102,7 @@ export async function createContext(runId: string, runDir: string): Promise<Ctx>
       EXECUTION_FEE_WEI: dep.executionFeeWei,
       RELAYER_FEE_WEI: "0",
       POLL_INTERVAL_MS: "1000",
-      STATE_FILE: join(runDir, "trigger-state.json"),
+      STATE_FILE: triggerStateFile(runDir),
       HTTP_PORT: String(triggerPort),
     },
     join(runDir, "trigger.log"),
@@ -184,11 +187,14 @@ export async function triggerStatus(ctx: Ctx) {
 }
 
 // The service only reports "running" after a tick has read the registry and found its key to be registry.relayer().
-export async function awaitTriggerRunning(ctx: Ctx, s: Scenario, expected: Address): Promise<void> {
-  const status = await waitFor("the trigger service to check its key", async () => {
+export const triggerRunning = (ctx: Ctx) =>
+  waitFor("the trigger service to check its key", async () => {
     const current = await triggerStatus(ctx);
     return current.state === "running" && current.lastTickAt !== undefined && current;
   }, 30_000, 250);
+
+export async function awaitTriggerRunning(ctx: Ctx, s: Scenario, expected: Address): Promise<void> {
+  const status = await triggerRunning(ctx);
   s.check("the trigger service runs with the registry's relayer key", same(status.triggerAddress, expected) && same(status.registryRelayer ?? "", expected), `${status.state}, key ${status.triggerAddress}`);
 }
 
@@ -211,16 +217,18 @@ export async function startDeposit(ctx: Ctx, name: string, amount: bigint, optio
   return { name, amount, user, ss58: user.assetHubAddress, account: user.assetHubAccount, forwarder, depositId, submittedAt, transferTx, ethBlock: receipt.blockNumber };
 }
 
-// Gives an Ethereum account gas money and `amount` TEST, both from the deployer, which is the token's minter.
-export async function fundOwner(ctx: Ctx, owner: Address, amount: bigint): Promise<void> {
+// Gives an Ethereum account `eth` wei and `amount` TEST, both from the deployer, which is the token's minter.
+export async function fundAccount(token: Address, account: Address, amount: bigint, eth: bigint = USER_ETH): Promise<void> {
   await withDeployer(async () => {
     const { wallet } = deployerClient();
-    await sendEth(wallet, owner, USER_ETH);
+    if (eth > 0n) await sendEth(wallet, account, eth);
     if (amount === 0n) return;
-    const minted = await wallet.writeContract({ address: ctx.dep.token, abi: tokenAbi, functionName: "mint", args: [owner, amount] } as never);
+    const minted = await wallet.writeContract({ address: token, abi: tokenAbi, functionName: "mint", args: [account, amount] } as never);
     await publicClient.waitForTransactionReceipt({ hash: minted });
   });
 }
+
+export const fundOwner = (ctx: Ctx, owner: Address, amount: bigint) => fundAccount(ctx.dep.token, owner, amount);
 
 export async function awaitTrigger(ctx: Ctx, s: Scenario, d: Deposit): Promise<void> {
   const record = await waitFor(`the trigger of ${d.name}`, async () => (await getDeposits(ctx.triggerUrl, d.forwarder)).deposits[0], 90_000, 300);

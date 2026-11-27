@@ -1,22 +1,59 @@
 #!/usr/bin/env bash
 # Container entrypoint: runs setup.sh (the full flow, or the flag it is given), then copies RESULTS.md and the logs to /out.
 # With --stay first, the stack keeps running afterwards until the container is stopped.
-# The exit status is setup.sh's: 0 only when every scenario passed.
+# With --demo, setup.sh runs the live demo in the foreground until the container is stopped (that implies --stay for a demo that
+# fails) and the demo wallet is copied to /out as soon as the demo has written it.
+# The exit status is setup.sh's: 0 only when every scenario passed, or when the demo was stopped.
 set -uo pipefail
 
 POC_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)
 out=${GC_OUT_DIR:-/out}
 logs=${GC_E2E_WORK:?GC_E2E_WORK is required}/logs
 expose_ports=${GC_EXPOSE_PORTS:-9944 11144 12144}
+wallet=$POC_DIR/e2e/data/demo/wallet.json
 
-stay=0
+stay=0 demo=0
 if [[ ${1:-} == --stay ]]; then stay=1; shift; fi
+for arg in "$@"; do
+  if [[ $arg == --demo ]]; then demo=1 stay=1; fi
+done
 
 # shellcheck disable=SC2086
 node "$POC_DIR/docker/expose.mjs" $expose_ports &
 
-status=0
-"$POC_DIR/setup.sh" "$@" || status=$?
+# The file the demo writes at every start, so the one from an earlier run does not count.
+publish_wallet() {
+  local started=$1
+  until [[ $wallet -nt $started ]]; do sleep 1; done
+  install -m 0600 "$wallet" "$out/wallet.json"
+  chown --reference="$out" "$out/wallet.json" || true
+  printf "\n== the demo wallet is copied to %s/wallet.json (snowbridge-poc/out with the README's docker run)\n" "$out"
+}
+
+if (( demo )) && [[ -d $out ]]; then
+  started=$(mktemp)
+  publish_wallet "$started" &
+  export GC_DEMO_WALLET="$out/wallet.json, on the host snowbridge-poc/out/wallet.json with the README's docker run"
+fi
+
+stopped=0
+stop_setup() {
+  stopped=1
+  kill -TERM "$setup_pid" 2>/dev/null || true
+}
+
+# In the background so that docker stop reaches setup.sh while it runs: bash holds a signal back until a foreground command ends.
+"$POC_DIR/setup.sh" "$@" &
+setup_pid=$!
+trap stop_setup TERM INT
+wait "$setup_pid"
+status=$?
+# a trapped signal ends the first wait early, while setup.sh is still shutting down
+if (( stopped )); then
+  wait "$setup_pid"
+  status=$?
+fi
+trap - TERM INT
 
 if [[ -d $out ]]; then
   mkdir -p "$out/logs" "$out/stack-logs"
@@ -24,13 +61,17 @@ if [[ -d $out ]]; then
   cp -rf "$logs/." "$out/logs/" 2>/dev/null || true
   cp -f "${OUTPUT_DIR:-/tmp/snowbridge-v2}"/*.log "$out/stack-logs/" 2>/dev/null || true
   cp -rf "$POC_DIR/e2e/data" "$out/" 2>/dev/null || true
+  rm -f "$out/data/demo/wallet.json"
+  chown -R --reference="$out" "$out/logs" "$out/stack-logs" "$out/data" "$out/RESULTS.md" 2>/dev/null || true
 fi
 
-if (( status != 0 )); then
+if (( status != 0 && ! stopped )); then
   for log in stack.log stack-memcap.log; do
     if [[ -f $logs/$log ]]; then printf '\n== tail of %s\n' "$log" >&2; tail -n 40 "$logs/$log" >&2; fi
   done
 fi
+
+if (( stopped )); then exit "$status"; fi
 
 if (( stay )); then
   cat <<'EOF'
