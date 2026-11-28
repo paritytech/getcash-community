@@ -59,11 +59,15 @@ export const revertData = (errorName: "AlreadyFronted" | "AlreadySettled" | "Ins
 
 export type DryRun = { reverted?: boolean; output?: Hex; err?: unknown };
 
+export const FINALIZED_HASH: Hex = `0x${"f0".repeat(32)}`;
+
 export class FakeApi {
   finalized = 1_000;
+  best: number | undefined;
   events = new Map<number, RawEvent[] | Error>();
   submissions: Submission[] = [];
   submitted = 0;
+  signedWith: Record<string, unknown>[] = [];
   onSubmit: (() => void) | undefined;
   unsubscribed = 0;
   dryRuns: { functionName: string; args: readonly unknown[] }[] = [];
@@ -76,13 +80,18 @@ export class FakeApi {
 
   rpc = {
     chain: {
-      getFinalizedHead: async () => `0x${"f0".repeat(32)}`,
-      getHeader: async () => ({ number: { toNumber: () => this.finalized } }),
+      getFinalizedHead: async () => FINALIZED_HASH,
+      getHeader: async (hash?: Hex) => ({ number: { toNumber: () => (hash === undefined ? (this.best ?? this.finalized + 2) : this.finalized) } }),
       getBlockHash: async (number: number) => ({ toHex: () => `0x${number.toString(16).padStart(64, "0")}` as Hex }),
     },
   };
 
-  registry = { findMetaError: ({ name }: { name: string }) => ({ section: "revive", name }) };
+  consts = { system: { blockHashCount: { toString: () => "4096" } } };
+
+  registry = {
+    findMetaError: ({ name }: { name: string }) => ({ section: "revive", name }),
+    createType: (type: string, value: unknown) => ({ type, value }),
+  };
 
   call = {
     reviveApi: {
@@ -97,8 +106,9 @@ export class FakeApi {
   tx = {
     revive: {
       call: () => ({
-        signAndSend: async (_signer: unknown, callback: Callback) => {
+        signAndSend: async (_signer: unknown, options: Record<string, unknown>, callback: Callback) => {
           this.submitted++;
+          this.signedWith.push(options);
           this.onSubmit?.();
           const behave = this.submissions.shift();
           if (!behave) throw new Error("no submission scripted");

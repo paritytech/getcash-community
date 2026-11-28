@@ -3,6 +3,7 @@ import { getAddress, toEventSelector, type Address } from "viem";
 import { DepositStatus } from "../src/payout/abi";
 import { TransportError } from "../src/payout/assetHub";
 import {
+  FINALIZED_HASH,
   FakeApi,
   NOT_POOL,
   POOL,
@@ -63,6 +64,34 @@ describe("Asset Hub client: submitting a front", () => {
     const other = await newClient(stubborn);
     await expect(other.front(request)).rejects.toThrow("extrinsic rejected: Invalid");
     expect(stubborn.submitted).toBe(3);
+  });
+
+  it("signs against the finalized head, read again for every submission, so a reorg cannot drop the birth block", async () => {
+    const api = new FakeApi();
+    api.submissions.push(rejected("Invalid"), included());
+    api.onSubmit = () => void (api.finalized += 3);
+    const client = await newClient(api);
+
+    expect((await client.front(request)).kind).toBe("included");
+    expect(api.signedWith).toEqual([
+      { blockHash: FINALIZED_HASH, era: { type: "ExtrinsicEra", value: { current: 1_000, period: 64 } } },
+      { blockHash: FINALIZED_HASH, era: { type: "ExtrinsicEra", value: { current: 1_003, period: 64 } } },
+    ]);
+  });
+
+  it("keeps the finalized head through a finality stall with a longer period, until its hash is about to leave BlockHash", async () => {
+    const lagging = async (lag: number) => {
+      const api = new FakeApi();
+      api.best = api.finalized + lag;
+      api.submissions.push(included());
+      await (await newClient(api)).front(request);
+      return api.signedWith[0];
+    };
+
+    expect(await lagging(-3)).toEqual({ blockHash: FINALIZED_HASH, era: { type: "ExtrinsicEra", value: { current: 1_000, period: 64 } } });
+    expect(await lagging(40)).toEqual({ blockHash: FINALIZED_HASH, era: { type: "ExtrinsicEra", value: { current: 1_000, period: 80 } } });
+    expect(await lagging(2_048)).toMatchObject({ blockHash: FINALIZED_HASH, era: { value: { period: 4_096 } } });
+    expect(await lagging(2_049)).toEqual({});
   });
 
   it("names the pool's error when the call reverts between simulation and inclusion", async () => {

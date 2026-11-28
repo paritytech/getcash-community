@@ -1,4 +1,5 @@
 import { ApiPromise, WsProvider } from "@polkadot/api";
+import type { SignerOptions } from "@polkadot/api/types";
 import { Keyring } from "@polkadot/keyring";
 import type { KeyringPair } from "@polkadot/keyring/types";
 import { u8aToHex } from "@polkadot/util";
@@ -36,6 +37,7 @@ type Included = { blockHash: Hex; extrinsicHash: Hex };
 export type ClientOptions = { submitTimeoutMs?: number };
 
 const MAX_SUBMISSIONS = 3;
+const MIN_MORTAL_PERIOD = 64;
 const DEFAULT_SUBMIT_TIMEOUT_MS = 60_000;
 const SETTLED_TOPIC = toEventSelector("Settled(uint256,bool,address,uint256)");
 // Same margin as assethub's `submitCall`.
@@ -181,15 +183,30 @@ export class PolkadotAssetHubClient implements AssetHubClient {
   private async submitWithRetry(build: () => Extrinsic, signal?: AbortSignal): Promise<Included> {
     for (let attempt = 1; ; attempt++) {
       try {
-        return await this.signAndWait(build(), signal);
+        return await this.signAndWait(build(), await this.signingOptions(), signal);
       } catch (error) {
         if (attempt >= MAX_SUBMISSIONS || !(error instanceof Error) || !error.message.startsWith("extrinsic rejected")) throw error;
       }
     }
   }
 
+  // polkadot-js signs against the best block's parent once that parent is more than five blocks past the finalized head; a reorg that
+  // drops it leaves the front stuck until the transaction pool drops it as Invalid, about 30 s later. A finalized birth block cannot be
+  // dropped. polkadot-js picks the block only when the finalized hash is about to leave `BlockHash`.
+  private async signingOptions(): Promise<Partial<SignerOptions>> {
+    const [best, finalizedHash] = await Promise.all([this.api.rpc.chain.getHeader(), this.api.rpc.chain.getFinalizedHead()]);
+    const finalized = (await this.api.rpc.chain.getHeader(finalizedHash)).number.toNumber();
+    const lag = best.number.toNumber() - finalized;
+    if (2 * lag > this.blockHashCount()) return {};
+    return { blockHash: finalizedHash, era: this.api.registry.createType("ExtrinsicEra", { current: finalized, period: Math.max(MIN_MORTAL_PERIOD, 2 * lag) }) };
+  }
+
+  private blockHashCount(): number {
+    return Number(this.api.consts.system!.blockHashCount!.toString());
+  }
+
   // polkadot-js does not re-create `author_*` subscriptions after a reconnect, so a dropped socket would leave this waiting forever.
-  private signAndWait(tx: Extrinsic, signal?: AbortSignal): Promise<Included> {
+  private signAndWait(tx: Extrinsic, options: Partial<SignerOptions>, signal?: AbortSignal): Promise<Included> {
     return new Promise((resolve, reject) => {
       let finished = false;
       let unsubscribe: (() => void) | undefined;
@@ -213,7 +230,7 @@ export class PolkadotAssetHubClient implements AssetHubClient {
       signal?.addEventListener("abort", onAbort, { once: true });
       if (signal?.aborted) return onAbort();
 
-      tx.signAndSend(this.signer, (result) => {
+      tx.signAndSend(this.signer, options, (result) => {
         if (result.dispatchError) {
           const { dispatchError } = result;
           const meta = dispatchError.isModule ? this.api.registry.findMetaError(dispatchError.asModule) : undefined;
