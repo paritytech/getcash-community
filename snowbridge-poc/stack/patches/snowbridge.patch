@@ -24,11 +24,42 @@ index 04771524..285c8d58 100644
 +// contracts/multicall3.go is not generated: the contracts project has no Multicall3 source.
  
  package main
+diff --git a/relayer/relays/ethereum-v3/batch_profit.go b/relayer/relays/ethereum-v3/batch_profit.go
+index 88a0944f..153aeb16 100644
+--- a/relayer/relays/ethereum-v3/batch_profit.go
++++ b/relayer/relays/ethereum-v3/batch_profit.go
+@@ -82,13 +82,14 @@ func (r *Relay) selectProfitableBatch(ctx context.Context, calls []batchCall) ([
+ 				"dryRunError":   gasEstimateErr(dry.DryRunError),
+ 				"dryRunSuccess": dry.DryRunSuccess,
+ 			}
+-			if calls[i].v2 != nil {
+-				fields["nonce"] = calls[i].v2.nonce
+-			}
+ 			if i < len(dry.Items) {
+ 				fields["itemSuccess"] = dry.Items[i].Success
+ 				fields["itemError"] = gasEstimateErr(dry.Items[i].Error)
+ 			}
++			if calls[i].v2 != nil {
++				fields["nonce"] = calls[i].v2.nonce
++				r.ourDeliveryFailed(calls[i].v2.nonce, fmt.Sprintf("failed the force_batch dry-run: %v", fields["itemError"]))
++			}
+ 			log.WithFields(fields).Info("[instant-eth] dropping inner call that failed the batch dry-run")
+ 		}
+ 		calls = withoutIndexes(calls, failed)
 diff --git a/relayer/relays/ethereum-v3/catchup.go b/relayer/relays/ethereum-v3/catchup.go
-index a5b7f5c4..6a7b35b4 100644
+index a5b7f5c4..1fdff651 100644
 --- a/relayer/relays/ethereum-v3/catchup.go
 +++ b/relayer/relays/ethereum-v3/catchup.go
-@@ -175,6 +175,9 @@ func (r *Relay) collectV2ForCatchUp(
+@@ -144,7 +144,7 @@ func (r *Relay) collectV2ForCatchUp(
+ 	if err != nil {
+ 		return nil, err
+ 	}
+-	paraNonces = r.filterSkippedNonces(paraNonces)
++	paraNonces = r.withoutForeign(r.filterSkippedNonces(paraNonces))
+ 	if len(paraNonces) == 0 {
+ 		return nil, nil
+ 	}
+@@ -175,10 +175,13 @@ func (r *Relay) collectV2ForCatchUp(
  		if _, ok := nonceSet[ev.Nonce]; !ok {
  			continue
  		}
@@ -38,6 +69,11 @@ index a5b7f5c4..6a7b35b4 100644
  		if !r.passesStaticFeeFloor(ev) && !v2PastMaxDelay(ev, executionBlockNumber) {
  			continue
  		}
+-		if r.isDeferred(ev.Nonce, now) && !v2PastMaxDelay(ev, executionBlockNumber) {
++		if r.deferralHolds(ev, now, executionBlockNumber) {
+ 			continue
+ 		}
+ 
 diff --git a/relayer/relays/ethereum-v3/config.go b/relayer/relays/ethereum-v3/config.go
 index 22146dbc..2461492f 100644
 --- a/relayer/relays/ethereum-v3/config.go
@@ -59,7 +95,7 @@ index 22146dbc..2461492f 100644
 +	return c.validateGetcash()
  }
 diff --git a/relayer/relays/ethereum-v3/main.go b/relayer/relays/ethereum-v3/main.go
-index bb34983b..77381500 100644
+index bb34983b..48692213 100644
 --- a/relayer/relays/ethereum-v3/main.go
 +++ b/relayer/relays/ethereum-v3/main.go
 @@ -49,6 +49,7 @@ type Relay struct {
@@ -90,7 +126,15 @@ index bb34983b..77381500 100644
  	log.WithError(err).WithField("nonce", nonce).Warn("[instant-eth] Non-transient candidate error, marking nonce dead")
  	if markErr := r.deadNonces.MarkDead(nonce, err.Error()); markErr != nil {
  		log.WithError(markErr).WithField("nonce", nonce).Error("[instant-eth] failed to persist dead-nonce record")
-@@ -1085,6 +1092,9 @@ func (r *Relay) doScanAndBatchRelay(ctx context.Context, checkpoint api.Finalize
+@@ -1044,6 +1051,7 @@ func (r *Relay) doScanAndBatchRelay(ctx context.Context, checkpoint api.Finalize
+ 
+ 	paraNonces = r.filterSkippedNonces(paraNonces)
+ 	r.pruneDeferred(paraNonces)
++	paraNonces = r.withoutForeign(paraNonces)
+ 	now := time.Now()
+ 
+ 	log.WithFields(log.Fields{
+@@ -1085,11 +1093,14 @@ func (r *Relay) doScanAndBatchRelay(ctx context.Context, checkpoint api.Finalize
  			if _, ok := nonceSet[ev.Nonce]; !ok {
  				continue
  			}
@@ -100,12 +144,26 @@ index bb34983b..77381500 100644
  			if !r.passesStaticFeeFloor(ev) && !v2PastMaxDelay(ev, executionBlockNumber) {
  				log.WithField("nonce", ev.Nonce).Debug("[instant-eth] RelayerFee+serviceFee below static floor; ignoring")
  				continue
+ 			}
+-			if r.isDeferred(ev.Nonce, now) && !v2PastMaxDelay(ev, executionBlockNumber) {
++			if r.deferralHolds(ev, now, executionBlockNumber) {
+ 				continue
+ 			}
+ 
+@@ -1364,6 +1375,7 @@ func (r *Relay) doScanAndBatchRelay(ctx context.Context, checkpoint api.Finalize
+ 		if _, stillUnprocessed := unprocessedAfterSubmit[ev.Nonce]; stillUnprocessed {
+ 			failedNonces = append(failedNonces, ev.Nonce)
+ 			log.WithField("nonce", ev.Nonce).Warn("[instant-eth] Message submission failed (inner item failed)")
++			r.ourDeliveryFailed(ev.Nonce, "the submit failed inside force_batch")
+ 		} else {
+ 			succeededCount++
+ 			log.WithField("nonce", ev.Nonce).Info("[instant-eth] Message successfully processed")
 diff --git a/relayer/relays/ethereum-v3/ours.go b/relayer/relays/ethereum-v3/ours.go
 new file mode 100644
-index 00000000..ddf91307
+index 00000000..6430ec7d
 --- /dev/null
 +++ b/relayer/relays/ethereum-v3/ours.go
-@@ -0,0 +1,436 @@
+@@ -0,0 +1,543 @@
 +package executionV3
 +
 +import (
@@ -116,12 +174,14 @@ index 00000000..ddf91307
 +	"math/big"
 +	"sort"
 +	"sync"
++	"time"
 +
 +	goeth "github.com/ethereum/go-ethereum"
 +	"github.com/ethereum/go-ethereum/common"
 +	"github.com/ethereum/go-ethereum/common/hexutil"
 +	ethtypes "github.com/ethereum/go-ethereum/core/types"
 +	"github.com/ethereum/go-ethereum/crypto"
++	"github.com/ethereum/go-ethereum/rpc"
 +	log "github.com/sirupsen/logrus"
 +	"github.com/snowfork/snowbridge/relayer/chain/parachain"
 +	"github.com/snowfork/snowbridge/relayer/contracts"
@@ -133,11 +193,20 @@ index 00000000..ddf91307
 +	eventOursCheckFailed    = "getcash_ours_check_failed"
 +	eventOursDryRunFailed   = "getcash_ours_dry_run_failed"
 +	eventOursCandidateError = "getcash_ours_candidate_error"
++	eventOursDeliveryFailed = "getcash_ours_delivery_failed"
 +
 +	defaultRegistryLogChunk = 10_000
++
++	// A message of ours that keeps failing waits twice as long after each failure, so it costs
++	// at most one batch fee an hour and does not hold a batch slot meanwhile.
++	ourFirstRetry = 2 * time.Minute
++	ourMaxRetry   = time.Hour
 +)
 +
-+var relayerChangedTopic = crypto.Keccak256Hash([]byte("RelayerChanged(address)"))
++var (
++	relayerChangedTopic = crypto.Keccak256Hash([]byte("RelayerChanged(address)"))
++	relayerSelector     = crypto.Keccak256([]byte("relayer()"))[:4]
++)
 +
 +// GetcashConfig switches the "ours only" mode: deliver only messages a router sent in a
 +// transaction signed by the registry's trigger key, and skip every other message.
@@ -197,6 +266,8 @@ index 00000000..ddf91307
 +type oursChain interface {
 +	CallContext(ctx context.Context, result interface{}, method string, args ...interface{}) error
 +	FilterLogs(ctx context.Context, q goeth.FilterQuery) ([]ethtypes.Log, error)
++	CallContract(ctx context.Context, msg goeth.CallMsg, blockNumber *big.Int) ([]byte, error)
++	HeaderByNumber(ctx context.Context, number *big.Int) (*ethtypes.Header, error)
 +}
 +
 +type keyChange struct {
@@ -231,11 +302,14 @@ index 00000000..ddf91307
 +	logChunk    uint64
 +
 +	historyMu sync.Mutex
-+	changes   []keyChange
-+	nextBlock uint64 // first block whose RelayerChanged logs are not in changes yet
++	changes   []keyChange // checked against the registry's relayer()
++	nextBlock uint64      // first block whose RelayerChanged logs are not in changes yet
++	read      []keyChange // read after nextBlock, not checked yet
++	readNext  uint64      // first block not read yet
 +
 +	verdictsMu sync.Mutex
 +	verdicts   map[uint64]bool // by nonce; only answers that came without an error
++	failures   map[uint64]uint // by nonce of ours, for the retry back-off
 +}
 +
 +func newOursFilter(cfg GetcashConfig, chain oursChain, chainID *big.Int) *oursFilter {
@@ -247,7 +321,9 @@ index 00000000..ddf91307
 +		chainID:     chainID,
 +		logChunk:    cfg.RegistryLogChunk,
 +		nextBlock:   cfg.RegistryDeployBlock,
++		readNext:    cfg.RegistryDeployBlock,
 +		verdicts:    make(map[uint64]bool),
++		failures:    make(map[uint64]uint),
 +	}
 +	if f.logChunk == 0 {
 +		f.logChunk = defaultRegistryLogChunk
@@ -309,6 +385,33 @@ index 00000000..ddf91307
 +			delete(f.verdicts, n)
 +		}
 +	}
++	for n := range f.failures {
++		if _, ok := keep[n]; !ok && n <= highest {
++			delete(f.failures, n)
++		}
++	}
++}
++
++// withoutForeign drops the nonces already answered as not ours, so they cost no event lookups.
++func (f *oursFilter) withoutForeign(nonces []uint64) []uint64 {
++	f.verdictsMu.Lock()
++	defer f.verdictsMu.Unlock()
++	out := make([]uint64, 0, len(nonces))
++	for _, n := range nonces {
++		if ours, known := f.verdicts[n]; known && !ours {
++			continue
++		}
++		out = append(out, n)
++	}
++	return out
++}
++
++func (f *oursFilter) nextRetry(nonce uint64) time.Duration {
++	f.verdictsMu.Lock()
++	defer f.verdictsMu.Unlock()
++	shift := min(f.failures[nonce], 5)
++	f.failures[nonce]++
++	return min(ourFirstRetry<<shift, ourMaxRetry)
 +}
 +
 +func (f *oursFilter) verdict(ctx context.Context, ev *contracts.GatewayOutboundMessageAccepted) (bool, error) {
@@ -383,19 +486,56 @@ index 00000000..ddf91307
 +	return key, found, nil
 +}
 +
-+// refreshLocked reads the RelayerChanged logs up to and including upTo. A failed chunk
-+// leaves the history as it was, so the next call retries from the same block.
++// refreshLocked reads the RelayerChanged logs up to the finalized head, or upTo if that is
++// later. A node can answer getLogs successfully but incompletely, so the history only grows
++// once its last key matches the registry's relayer() at the last block read; it is read
++// again otherwise. A failed chunk keeps the chunks before it for the next call.
 +func (f *oursFilter) refreshLocked(ctx context.Context, upTo uint64) error {
-+	for f.nextBlock <= upTo {
-+		end := min(f.nextBlock+f.logChunk-1, upTo)
-+		changes, err := f.registryChanges(ctx, f.nextBlock, end)
++	if upTo < f.nextBlock {
++		return nil
++	}
++	head, err := f.chain.HeaderByNumber(ctx, big.NewInt(int64(rpc.FinalizedBlockNumber)))
++	if err != nil {
++		return fmt.Errorf("fetch the finalized head: %w", err)
++	}
++	end := max(upTo, head.Number.Uint64())
++	for f.readNext <= end {
++		to := min(f.readNext+f.logChunk-1, end)
++		changes, err := f.registryChanges(ctx, f.readNext, to)
 +		if err != nil {
 +			return err
 +		}
-+		f.changes = append(f.changes, changes...)
-+		f.nextBlock = end + 1
++		f.read = append(f.read, changes...)
++		f.readNext = to + 1
 +	}
++
++	last := f.readNext - 1
++	current, err := f.relayerAt(ctx, last)
++	if err != nil {
++		return err
++	}
++	var logged common.Address
++	if history := append(f.changes[:len(f.changes):len(f.changes)], f.read...); len(history) > 0 {
++		logged = history[len(history)-1].key
++	}
++	if logged != current {
++		f.read, f.readNext = nil, f.nextBlock
++		return fmt.Errorf("RelayerChanged logs up to block %d end with %s but relayer() there is %s; reading them again", last, logged.Hex(), current.Hex())
++	}
++	f.changes = append(f.changes, f.read...)
++	f.read, f.nextBlock = nil, f.readNext
 +	return nil
++}
++
++func (f *oursFilter) relayerAt(ctx context.Context, block uint64) (common.Address, error) {
++	out, err := f.chain.CallContract(ctx, goeth.CallMsg{To: &f.registry, Data: relayerSelector}, new(big.Int).SetUint64(block))
++	if err != nil {
++		return common.Address{}, fmt.Errorf("call relayer() at block %d: %w", block, err)
++	}
++	if len(out) != 32 {
++		return common.Address{}, fmt.Errorf("relayer() at block %d returned %d bytes", block, len(out))
++	}
++	return common.BytesToAddress(out), nil
 +}
 +
 +// registryChanges returns the registry's RelayerChanged logs in [from, to], ordered. Logs
@@ -526,13 +666,38 @@ index 00000000..ddf91307
 +}
 +
 +// alertOurCandidateError reports whether err was handled for one of our messages: it is
-+// alerted and the nonce stays pending instead of being dead-lettered.
++// alerted and retried later instead of being dead-lettered. With the mode on every candidate
++// passed admitMessage, so it is ours even when a scan has forgotten the answer since.
 +func (r *Relay) alertOurCandidateError(nonce uint64, err error) bool {
-+	if r.ours == nil || !r.ours.isOur(nonce) {
++	if r.ours == nil {
 +		return false
 +	}
 +	alertOurs(eventOursCandidateError, nonce, err.Error())
++	r.deferNonce(nonce, time.Now().Add(r.ours.nextRetry(nonce)))
 +	return true
++}
++
++// ourDeliveryFailed alerts and backs off a message of ours that failed inside a force_batch
++// or its dry-run, instead of retrying it, and paying for it, every round.
++func (r *Relay) ourDeliveryFailed(nonce uint64, reason string) {
++	if r.ours == nil || !r.ours.isOur(nonce) {
++		return
++	}
++	alertOurs(eventOursDeliveryFailed, nonce, reason)
++	r.deferNonce(nonce, time.Now().Add(r.ours.nextRetry(nonce)))
++}
++
++// deferralHolds is upstream's rule, a deferral ends at max delay, except for our messages,
++// whose back-off holds however old they are.
++func (r *Relay) deferralHolds(ev *contracts.GatewayOutboundMessageAccepted, now time.Time, currentBlock uint64) bool {
++	return r.isDeferred(ev.Nonce, now) && (r.isOurMessage(ev) || !v2PastMaxDelay(ev, currentBlock))
++}
++
++func (r *Relay) withoutForeign(nonces []uint64) []uint64 {
++	if r.ours == nil {
++		return nonces
++	}
++	return r.ours.withoutForeign(nonces)
 +}
 +
 +func alertOurs(event string, nonce uint64, reason string) {
@@ -544,10 +709,10 @@ index 00000000..ddf91307
 +}
 diff --git a/relayer/relays/ethereum-v3/ours_test.go b/relayer/relays/ethereum-v3/ours_test.go
 new file mode 100644
-index 00000000..c561ad95
+index 00000000..31399e3b
 --- /dev/null
 +++ b/relayer/relays/ethereum-v3/ours_test.go
-@@ -0,0 +1,1064 @@
+@@ -0,0 +1,1262 @@
 +package executionV3
 +
 +import (
@@ -565,12 +730,14 @@ index 00000000..c561ad95
 +	"slices"
 +	"sync"
 +	"testing"
++	"time"
 +
 +	goeth "github.com/ethereum/go-ethereum"
 +	"github.com/ethereum/go-ethereum/common"
 +	"github.com/ethereum/go-ethereum/common/hexutil"
 +	ethtypes "github.com/ethereum/go-ethereum/core/types"
 +	"github.com/ethereum/go-ethereum/crypto"
++	"github.com/ethereum/go-ethereum/rpc"
 +	log "github.com/sirupsen/logrus"
 +	logtest "github.com/sirupsen/logrus/hooks/test"
 +	"github.com/stretchr/testify/assert"
@@ -606,14 +773,21 @@ index 00000000..c561ad95
 +
 +	// looseFilter makes FilterLogs ignore the query, as a careless node might.
 +	looseFilter bool
++	// lagFrom makes FilterLogs return no logs from this block on, as a lagging node behind a
++	// load balancer might, without an error. Zero is off.
++	lagFrom uint64
 +	// mutateRPC edits the transaction JSON a node would return.
 +	mutateRPC func(m map[string]any)
++	// finalized is the finalized head; zero leaves every refresh at the message's block.
++	finalized uint64
 +
-+	txErr  error
-+	logErr error
++	txErr   error
++	logErr  error
++	callErr error
 +
 +	txFetches int
 +	queries   []goeth.FilterQuery
++	calls     []uint64
 +}
 +
 +func blockHashOf(block uint64) common.Hash { return common.BigToHash(new(big.Int).SetUint64(block)) }
@@ -661,6 +835,9 @@ index 00000000..c561ad95
 +	}
 +	var out []ethtypes.Log
 +	for _, l := range c.logs {
++		if c.lagFrom != 0 && l.BlockNumber >= c.lagFrom {
++			continue
++		}
 +		if !c.looseFilter {
 +			if l.BlockNumber < q.FromBlock.Uint64() || l.BlockNumber > q.ToBlock.Uint64() {
 +				continue
@@ -675,6 +852,40 @@ index 00000000..c561ad95
 +		out = append(out, l)
 +	}
 +	return out, nil
++}
++
++// CallContract answers relayer() from every well-formed RelayerChanged log, whatever FilterLogs shows.
++func (c *fakeChain) CallContract(_ context.Context, msg goeth.CallMsg, blockNumber *big.Int) ([]byte, error) {
++	c.mu.Lock()
++	defer c.mu.Unlock()
++	if *msg.To != testRegistry || !slices.Equal(msg.Data, relayerSelector) {
++		return nil, fmt.Errorf("unexpected call to %s", msg.To.Hex())
++	}
++	c.calls = append(c.calls, blockNumber.Uint64())
++	if c.callErr != nil {
++		return nil, c.callErr
++	}
++	var last *keyChange
++	for _, l := range c.logs {
++		if l.Address != testRegistry || len(l.Topics) != 1 || l.Topics[0] != relayerChangedTopic || len(l.Data) != 32 || l.BlockNumber > blockNumber.Uint64() {
++			continue
++		}
++		change := keyChange{block: l.BlockNumber, txIndex: l.TxIndex, logIndex: l.Index, key: common.BytesToAddress(l.Data)}
++		if last == nil || last.before(change) {
++			last = &change
++		}
++	}
++	if last == nil {
++		return make([]byte, 32), nil
++	}
++	return common.LeftPadBytes(last.key.Bytes(), 32), nil
++}
++
++func (c *fakeChain) HeaderByNumber(_ context.Context, number *big.Int) (*ethtypes.Header, error) {
++	if number.Int64() != int64(rpc.FinalizedBlockNumber) {
++		return nil, fmt.Errorf("unexpected header request for %s", number)
++	}
++	return &ethtypes.Header{Number: new(big.Int).SetUint64(c.finalized)}, nil
 +}
 +
 +type world struct {
@@ -1076,11 +1287,61 @@ index 00000000..c561ad95
 +
 +	w.filter.chain = &failingLogs{fakeChain: w.chain, failFrom: 8}
 +	assert.False(t, w.filter.isOurs(context.Background(), ev))
-+	assert.Equal(t, uint64(8), w.filter.nextBlock, "the first chunk is kept")
-+	require.Len(t, w.filter.changes, 2)
++	assert.Equal(t, uint64(8), w.filter.readNext, "the first chunk is kept")
++	assert.Equal(t, uint64(testDeployBlock), w.filter.nextBlock, "but not used before it is checked")
++	require.Len(t, w.filter.read, 2)
 +
 +	w.filter.chain = w.chain
 +	assert.True(t, w.filter.isOurs(context.Background(), ev))
++	assert.Equal(t, [][2]uint64{{5, 7}, {8, 10}, {11, 12}}, queryRanges(w.chain), "the retry starts after the kept chunk")
++}
++
++// A node behind a load balancer can answer getLogs successfully but without the newest
++// rotation. Kept, the history would refuse the new key's messages until a restart.
++func TestIncompleteLogsAreReadAgain(t *testing.T) {
++	w := newWorld(t)
++	ctx := context.Background()
++	w.rotate(30, 1, 0, w.keyB)
++	w.chain.lagFrom = 20
++	ev := w.fromRouter(w.keyB, 31, 0)
++
++	assert.False(t, w.filter.isOurs(ctx, ev))
++	assert.False(t, w.filter.isOurs(ctx, w.fromRouter(w.keyA, 31, 1)), "nor is the old key's")
++	assert.Equal(t, uint64(testDeployBlock), w.filter.nextBlock)
++	assert.Empty(t, w.filter.read, "the unchecked logs are dropped")
++
++	w.chain.lagFrom = 0
++	assert.True(t, w.filter.isOurs(ctx, ev), "the failed check was not remembered")
++	assert.Equal(t, uint64(32), w.filter.nextBlock)
++}
++
++func TestHistoryIsReadToTheFinalizedHeadAndCheckedThere(t *testing.T) {
++	w := newWorld(t)
++	ctx := context.Background()
++	w.chain.finalized = 40
++	w.rotate(35, 0, 0, w.keyB)
++
++	assert.True(t, w.filter.isOurs(ctx, w.fromRouter(w.keyA, 10, 0)))
++	assert.Equal(t, [][2]uint64{{5, 40}}, queryRanges(w.chain))
++	assert.Equal(t, []uint64{40}, w.chain.calls, "relayer() is read at a recent block, whose state every node keeps")
++
++	assert.True(t, w.filter.isOurs(ctx, w.fromRouter(w.keyB, 36, 0)))
++	assert.Len(t, w.chain.queries, 1, "a block below the head needs no new read")
++}
++
++func TestRelayerCallErrorIsNotOursAndKeepsTheReadLogs(t *testing.T) {
++	w := newWorld(t)
++	ctx := context.Background()
++	ev := w.fromRouter(w.keyA, 10, 0)
++
++	w.chain.callErr = errors.New("missing trie node")
++	assert.False(t, w.filter.isOurs(ctx, ev))
++	assert.Equal(t, uint64(testDeployBlock), w.filter.nextBlock)
++
++	w.chain.callErr = nil
++	assert.True(t, w.filter.isOurs(ctx, ev))
++	assert.Len(t, w.chain.queries, 1, "only the check is repeated")
++	assert.Equal(t, []uint64{10, 10}, w.chain.calls)
 +}
 +
 +func TestForeignWrongTopicAndOutOfRangeLogsAreIgnored(t *testing.T) {
@@ -1460,12 +1721,82 @@ index 00000000..c561ad95
 +	require.NoError(t, r.handleCandidateError(ours.Nonce, permanent))
 +	assert.False(t, r.deadNonces.IsDead(ours.Nonce))
 +	assert.Equal(t, []string{eventOursCandidateError}, errorEvents(hook))
++	assert.True(t, r.isDeferred(ours.Nonce, time.Now()), "backed off, not retried every round")
 +
-+	require.NoError(t, r.handleCandidateError(ours.Nonce+100, permanent))
-+	assert.True(t, r.deadNonces.IsDead(ours.Nonce+100), "a message that is not ours is dead-lettered as upstream does")
++	r.pruneDeferred([]uint64{ours.Nonce + 1})
++	require.False(t, r.isOurMessage(ours), "a scan forgot the answer while catch-up still held the candidate")
++	require.NoError(t, r.handleCandidateError(ours.Nonce, permanent))
++	assert.False(t, r.deadNonces.IsDead(ours.Nonce), "with the mode on every candidate passed the gate, so it is still ours")
 +
 +	transient := errors.New("connection timeout")
 +	require.Error(t, r.handleCandidateError(ours.Nonce, fmt.Errorf("gas estimation: %w", transient)), "transient errors still propagate")
++}
++
++func TestOurFailuresBackOffUpToAnHour(t *testing.T) {
++	w := newWorld(t)
++	ours := w.fromRouter(w.keyA, 10, 0)
++	require.True(t, w.filter.isOurs(context.Background(), ours))
++
++	var got []time.Duration
++	for range 8 {
++		got = append(got, w.filter.nextRetry(ours.Nonce))
++	}
++	m := time.Minute
++	assert.Equal(t, []time.Duration{2 * m, 4 * m, 8 * m, 16 * m, 32 * m, time.Hour, time.Hour, time.Hour}, got)
++
++	w.filter.forgetSettled([]uint64{ours.Nonce + 1})
++	w.filter.verdictsMu.Lock()
++	defer w.filter.verdictsMu.Unlock()
++	assert.NotContains(t, w.filter.failures, ours.Nonce, "settled nonces are forgotten")
++}
++
++func TestOurFailedDeliveryIsAlertedAndHeldBackPastMaxDelay(t *testing.T) {
++	w := newWorld(t)
++	r := newOursRelay(w, &Config{})
++	ctx := context.Background()
++	hook := captureLogs(t)
++	ours := w.fromRouter(w.keyA, 10, 0)
++	stranger := w.fromRouter(w.other, 10, 1)
++	require.True(t, r.admitMessage(ctx, ours))
++	require.False(t, r.admitMessage(ctx, stranger))
++	const longAfter = 1_000_000
++	require.True(t, v2PastMaxDelay(ours, longAfter))
++
++	now := time.Now()
++	r.ourDeliveryFailed(ours.Nonce, "the submit failed inside force_batch")
++	r.ourDeliveryFailed(stranger.Nonce, "the submit failed inside force_batch")
++	assert.Equal(t, []string{eventOursDeliveryFailed}, errorEvents(hook), "only ours is alerted")
++	assert.False(t, r.isDeferred(stranger.Nonce, now), "and only ours is backed off")
++
++	assert.True(t, r.deferralHolds(ours, now, longAfter), "however old")
++	assert.False(t, r.deferralHolds(ours, now.Add(ourFirstRetry+time.Second), longAfter), "until the back-off ends")
++
++	r.deferNonce(stranger.Nonce, now.Add(time.Hour))
++	assert.False(t, r.deferralHolds(stranger, now, longAfter), "upstream: a deferral ends at max delay")
++	assert.True(t, r.deferralHolds(stranger, now, 11))
++}
++
++func TestSwitchOffNeitherBacksOffNorDropsNonces(t *testing.T) {
++	w := newWorld(t)
++	r := NewRelay(&Config{}, nil)
++	ev := w.fromRouter(w.keyA, 10, 0)
++
++	r.ourDeliveryFailed(ev.Nonce, "failed")
++	assert.False(t, r.isDeferred(ev.Nonce, time.Now()))
++	assert.Equal(t, []uint64{1, 2}, r.withoutForeign([]uint64{1, 2}))
++}
++
++func TestNoncesAnsweredAsNotOursCostNoEventLookups(t *testing.T) {
++	w := newWorld(t)
++	r := newOursRelay(w, &Config{})
++	ctx := context.Background()
++	ours := w.fromRouter(w.keyA, 10, 0)
++	stranger := w.fromRouter(w.other, 10, 1)
++	require.True(t, r.admitMessage(ctx, ours))
++	require.False(t, r.admitMessage(ctx, stranger))
++	unknown := stranger.Nonce + 1
++
++	assert.Equal(t, []uint64{ours.Nonce, unknown}, r.withoutForeign([]uint64{ours.Nonce, stranger.Nonce, unknown}))
 +}
 +
 +func TestOurDryRunVerdicts(t *testing.T) {
@@ -1563,17 +1894,7 @@ index 00000000..c561ad95
 +		{"catchup.go", "collectV2ForCatchUp"},
 +	} {
 +		t.Run(tt.fn, func(t *testing.T) {
-+			fset := token.NewFileSet()
-+			file, err := parser.ParseFile(fset, tt.file, nil, 0)
-+			require.NoError(t, err)
-+
-+			var fn *ast.FuncDecl
-+			for _, d := range file.Decls {
-+				if f, ok := d.(*ast.FuncDecl); ok && f.Name.Name == tt.fn {
-+					fn = f
-+				}
-+			}
-+			require.NotNil(t, fn)
++			fn := parseFunc(t, tt.file, tt.fn)
 +
 +			var gate token.Pos
 +			var firstCandidateWork token.Pos
@@ -1604,6 +1925,48 @@ index 00000000..c561ad95
 +			assert.Less(t, int(gate), int(firstCandidateWork), "the gate must come before any candidate work")
 +		})
 +	}
++}
++
++// Both loops drop the nonces answered as not ours before looking up events, and defer through
++// deferralHolds, which keeps our back-off past max delay.
++func TestScanLoopsUseTheOursHooks(t *testing.T) {
++	for _, tt := range []struct{ file, fn string }{
++		{"main.go", "doScanAndBatchRelay"},
++		{"catchup.go", "collectV2ForCatchUp"},
++	} {
++		t.Run(tt.fn, func(t *testing.T) {
++			fn := parseFunc(t, tt.file, tt.fn)
++			drop, lookup := firstCall(fn, "withoutForeign"), firstCall(fn, "findEvents")
++			require.NotZero(t, drop, "withoutForeign is missing")
++			require.NotZero(t, lookup)
++			assert.Less(t, int(drop), int(lookup))
++			assert.NotZero(t, firstCall(fn, "deferralHolds"))
++			assert.Zero(t, firstCall(fn, "isDeferred"), "a direct isDeferred would end our back-off at max delay")
++		})
++	}
++}
++
++func parseFunc(t *testing.T, path, name string) *ast.FuncDecl {
++	file, err := parser.ParseFile(token.NewFileSet(), path, nil, 0)
++	require.NoError(t, err)
++	for _, d := range file.Decls {
++		if f, ok := d.(*ast.FuncDecl); ok && f.Name.Name == name {
++			return f
++		}
++	}
++	t.Fatalf("%s not found in %s", name, path)
++	return nil
++}
++
++func firstCall(fn *ast.FuncDecl, name string) token.Pos {
++	var first token.Pos
++	ast.Inspect(fn.Body, func(n ast.Node) bool {
++		if call, ok := n.(*ast.CallExpr); ok && selectorName(call) == name && (first == 0 || call.Pos() < first) {
++			first = call.Pos()
++		}
++		return true
++	})
++	return first
 +}
 +
 +func selectorName(call *ast.CallExpr) string {
