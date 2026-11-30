@@ -178,7 +178,7 @@ session, the worker, and the history need no change.
 ### Ports and wirings
 
 Everything the engine touches outside its own code comes in through a small set of ports:
-`ChainPort` (balances, submit, sweep), `StorageAdapter`, `EntropyPort`, and the rail. Two
+`ChainPort` (balances, submit), `StorageAdapter`, `EntropyPort`, and the rail. Two
 packages wire them:
 
 - `@getsome/host` for running inside a Polkadot App host: storage, entropy, and chain

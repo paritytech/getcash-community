@@ -31,8 +31,6 @@ import type {
 
 /** ~0.3 DOT gas/storage/sweep buffer over the scaled price; the funding gate. */
 export const FEE_OVERHEAD_PLANCKS = 3_000_000_000n;
-/** 0.1 DOT; cancel() does not sweep below this. */
-export const DUST_GUARD_PLANCKS = 1_000_000_000n;
 /** Reuse an already-open deposit channel only when more than 2h remain. */
 const CHANNEL_REUSE_MIN_REMAINING_MS = 7_200_000;
 /** Values crossing the Revive boundary scale /10^8 (EVM 18-dec -> chain 10-dec). */
@@ -106,8 +104,7 @@ export interface DeliverPaymentConfig extends PaymentConfigBase {
 
 /**
  * Handoff mode: funds land on a fresh ephemeral, then a host-side settlement (HandoffAction)
- * claims them. The library owns sizing, funded detection, probe-first idempotency, resume and
- * the cancel sweep.
+ * claims them. The library owns sizing, funded detection, probe-first idempotency and resume.
  */
 export interface HandoffPaymentConfig extends PaymentConfigBase {
   action?: undefined;
@@ -121,11 +118,6 @@ export interface HandoffPaymentConfig extends PaymentConfigBase {
   pollIntervalMs?: number;
   /** Entropy derivation label. Default: utf8("onramp:eph:<sourceId>:<recipient>"). */
   entropyLabel?: Uint8Array;
-  /**
-   * cancel() sweeps the ephemeral only above this, in the settlement asset's base units. Default
-   * 0n.
-   */
-  cancelDustThreshold?: bigint;
   /**
    * What the settle claims, when it differs from what the rail delivers. `budget` sizes the
    * delivery leg; `settlement`/`settleAmount` are what the funded gate watches and the settle
@@ -196,7 +188,7 @@ export interface PaymentSession<T> {
   resume(): Promise<void>;
   /** Re-enters from a recoverable failure. No-op in any other state. */
   retry(): Promise<void>;
-  /** Abandon: stop polls, best-effort sweep above dust, clear the slot. */
+  /** Abandon: stop polls, clear the slot. */
   cancel(): Promise<void>;
   /** Wipes the slot. Only from 'done'; no-op in any other state. */
   clear(): Promise<void>;
@@ -1037,28 +1029,6 @@ export function createPayment<T>(config: PaymentConfig<T>): PaymentSession<T> {
     stopAllPolls();
     // Bump the flow generation; stray async transitions become no-ops.
     epoch += 1;
-    try {
-      // Deliver mode has no ephemeral to sweep.
-      if (
-        (spend || handoffCfg) &&
-        flow &&
-        (ephemeralKey() !== null || deps.entropy.deterministic)
-      ) {
-        const key = spend ? await ensureSigner() : await ensureHandoffKey();
-        // Spend dust-checks the native balance. Handoff dust-checks the settlement asset and
-        // sweeps any balance unless the config sets a threshold.
-        const balance = spend
-          ? await deps.chain.freeBalance(key.address)
-          : await deps.chain.settlementBalance(key.address, flow.settlement);
-        const dustGuard = spend ? DUST_GUARD_PLANCKS : (handoffCfg?.cancelDustThreshold ?? 0n);
-        if (balance > dustGuard) {
-          // Standalone drain back to the connected account. Best effort.
-          await deps.chain.sweep(config.recipient, key, flow.settlement);
-        }
-      }
-    } catch {
-      // best effort; never block the cancel on a failed sweep
-    }
     await store.clear();
     flow = null;
     peekCache = null;

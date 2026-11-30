@@ -291,8 +291,6 @@ function resilientPeoplePort(): ChainPort {
     ) => asyncSub((p) => p.watchSettlementBalance(ss58, settlement, cb)),
     submit: async (call: ActionCall, signer: EphemeralSigner, settle: SettlePlan) =>
       (await portNow()).submit(call, signer, settle),
-    sweep: async (dest: string, signer: EphemeralSigner, settlement: SettlementAsset) =>
-      (await portNow()).sweep(dest, signer, settlement),
     get api() {
       return bound?.port.api;
     },
@@ -1095,8 +1093,6 @@ export async function createCoinageSession(
     // The burner is its own recipient; core uses this only to key the flow slot and the claim
     // record.
     recipient: burnerKey.address,
-    // Disables the cancel sweep; the claim takes everything on the burner.
-    cancelDustThreshold: 2n ** 127n,
     handoff: createCoinageHandoff({
       storage: deps.storage,
       onProgress: args.onClaimProgress,

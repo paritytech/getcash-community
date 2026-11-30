@@ -44,10 +44,8 @@ export interface Harness {
     submits: number;
     probes: number;
     builds: number;
-    sweeps: number;
     complete: boolean;
     lastSettle: SettlePlan | null;
-    lastSweepDest: string | null;
     lastSettlementRead: SettlementAsset | null;
     probedKeys: string[];
   };
@@ -70,9 +68,7 @@ export function createFakeHarness(opts: HarnessOptions = {}): Harness {
     submits: 0,
     probes: 0,
     builds: 0,
-    sweeps: 0,
     lastSettle: null as SettlePlan | null,
-    lastSweepDest: null as string | null,
     lastSettlementRead: null as SettlementAsset | null,
     probedKeys: [] as string[],
     watchers: new Set<(free: bigint) => void>(),
@@ -147,16 +143,6 @@ export function createFakeHarness(opts: HarnessOptions = {}): Harness {
       state.complete = true;
       return { ok: true, txRef: "0xtx" };
     },
-    async sweep(
-      dest: string,
-      _signer: EphemeralSigner,
-      _settlement: SettlementAsset,
-    ): Promise<SubmitOutcome> {
-      state.sweeps += 1;
-      state.lastSweepDest = dest;
-      state.balance = 0n;
-      return { ok: true, txRef: "0xsweep" };
-    },
     api: {},
   };
 
@@ -169,10 +155,8 @@ export function createFakeHarness(opts: HarnessOptions = {}): Harness {
         submits: state.submits,
         probes: state.probes,
         builds: state.builds,
-        sweeps: state.sweeps,
         complete: state.complete,
         lastSettle: state.lastSettle,
-        lastSweepDest: state.lastSweepDest,
         lastSettlementRead: state.lastSettlementRead,
         probedKeys: [...state.probedKeys],
       };
