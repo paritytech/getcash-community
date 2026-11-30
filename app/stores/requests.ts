@@ -608,7 +608,8 @@ type WithdrawJob = {
   };
   leg?: { reading?: SwapStatusResult | null };
   txs?: WithdrawJobView["txs"];
-  /** A fiat sale's residue, once the provider was paid, or its whole key once it ended unpaid. */
+  /** A fiat sale's residue, once the provider was paid, or the whole key of a withdrawal that
+   *  ended with its funds still on it. */
   residue?: {
     amount?: unknown;
     returning?: unknown;
@@ -627,6 +628,7 @@ type WithdrawJob = {
   tier?: unknown;
   external?: unknown;
   feeRate?: unknown;
+  minLanding?: unknown;
   assetHubGenesis?: string;
   peopleGenesis?: string;
   peopleParaId?: number;
@@ -851,6 +853,7 @@ function withdrawHandoffOf(job: WithdrawJob): WithdrawalHandoffPayload | undefin
     landingHex: job.landingHex,
     rail,
     ...handoffSaleOf(sale),
+    ...(isBaseUnits(job.minLanding) ? { minLanding: job.minLanding } : {}),
     assetHubGenesis: job.assetHubGenesis,
     peopleGenesis: job.peopleGenesis,
     peopleParaId: job.peopleParaId,
@@ -2173,9 +2176,15 @@ export const useRequestsStore = defineStore("requests", () => {
   }
 
   /** The user's retry, once the worker is re-armed: noted on the record, which moves back into
-   *  the pipeline, and the job poll synced to it. */
-  async function noteWithdrawalRetry(ref: RequestRef): Promise<true> {
-    await observe(ref, { source: "user", at: requestsNow(), event: "retry" });
+   *  the pipeline, and the job poll synced to it. A switch to the pool notes the `minLanding` the
+   *  worker now holds it to. */
+  async function noteWithdrawalRetry(ref: RequestRef, minLanding?: bigint): Promise<true> {
+    await observe(ref, {
+      source: "user",
+      at: requestsNow(),
+      event: "retry",
+      ...(minLanding === undefined ? {} : { minLanding: minLanding.toString() }),
+    });
     syncJobPoll();
     return true;
   }
@@ -2205,8 +2214,9 @@ export const useRequestsStore = defineStore("requests", () => {
   /** The user's switch of a withdrawal the PSM will not redeem to the pool: the worker's job sells
    *  the CASH on its Asset Hub account through the pool instead, for the same stable, and is
    *  re-armed. The hand-off keeps its sale: the CASH left People under it, and the worker refuses
-   *  a changed tier. Only a `held` failure admits it. */
-  async function switchWithdrawalToPool(ref: RequestRef): Promise<boolean> {
+   *  a changed tier. Its `minLanding` becomes the pool's, the least of the figure the user was
+   *  shown for the switch. Only a `held` failure admits it. */
+  async function switchWithdrawalToPool(ref: RequestRef, minLanding: bigint): Promise<boolean> {
     const record = get(ref);
     if (
       record === undefined ||
@@ -2218,11 +2228,11 @@ export const useRequestsStore = defineStore("requests", () => {
     }
     if (isHosted()) {
       const told = await tellWithdrawWorker(ref, "pool switch", (live, worker, sessionId) =>
-        live.switchWithdrawToPool(worker, sessionId),
+        live.switchWithdrawToPool(worker, sessionId, minLanding),
       );
       if (!told) return false;
     }
-    return noteWithdrawalRetry(ref);
+    return noteWithdrawalRetry(ref, minLanding);
   }
 
   // Consecutive "not found" answers per request, on screen or in the background.

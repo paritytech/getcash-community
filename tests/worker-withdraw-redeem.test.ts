@@ -1,8 +1,9 @@
 // The worker's redeem step, offline: the chains are scripted through the clients the engine opens,
 // the tick and the records are real. What this pins is the glue the tick's own tests cannot see:
 // the exit is signed at the key's Asset Hub nonce with Asset Hub's anchor, not People's, the
-// exit's state, nonce and anchor included, is persisted and read back, and the user's switch
-// makes the same step sell on the pool.
+// exit's state, nonce and anchor included, is persisted and read back, the user's switch makes
+// the same step sell on the pool, and an exit that cannot land the least the withdrawal is held
+// to is not signed.
 
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { AccountId } from "polkadot-api";
@@ -151,8 +152,8 @@ const CASH_ID = TOKENS.CASH.assetHubId;
 const USDT_ID = TOKENS.USDT.assetHubId;
 
 /** A PSM-tier withdrawal to a USDT address whose XCM has left People: the CASH is due on the
- *  key's own Asset Hub account, the redeem next. */
-function convertingJob(exit?: "psm" | "pool"): StoredJob {
+ *  key's own Asset Hub account, the redeem next, held to `minLanding` USDT at least. */
+function convertingJob(exit?: "psm" | "pool", minLanding = "3000000"): StoredJob {
   return {
     v: 1,
     sessionId: "s-1",
@@ -166,6 +167,7 @@ function convertingJob(exit?: "psm" | "pool"): StoredJob {
     tier: "psm",
     external: "USDT",
     feeRate: 5_000,
+    minLanding,
     assetHubGenesis: hash32(0x11),
     peopleGenesis: hash32(0x22),
     peopleParaId: 1004,
@@ -380,5 +382,22 @@ describe("the worker's redeem step", () => {
       state: { exit: "pool", redeemSubmitted: true, expectedLanding: "3608708" },
       txs: [{ call: "pool-exit", txHash: "0x1", block: 7 }],
     });
+  });
+
+  it("signs no exit that would land less than the withdrawal is held to, the redeem or the pool's, and ends the job for its key to go home", async () => {
+    // One unit over what each exit pays: the redeem's net, and the pool's floor.
+    for (const [exit, minLanding] of [
+      ["psm", "9946440"],
+      ["pool", "3608709"],
+    ] as const) {
+      const engine = await engineWith(convertingJob(exit, minLanding));
+      await engine.tickAllWithdraw();
+      expect(mocks.submits, exit).toEqual([]);
+      expect(storedJob(), exit).toMatchObject({
+        phase: "failed",
+        failure: "unfundable",
+        state: { redeemSubmitted: false },
+      });
+    }
   });
 });

@@ -1,7 +1,7 @@
 <script setup lang="ts">
 // The summary before the purse is asked: the amount leaving the balance, an estimate of what
-// arrives, and where. The hero's caption opens the fee drill-in when the quote brought a split.
-// Confirm starts the withdrawal.
+// arrives with the least of it the withdrawal is held to, and where. The hero's caption opens the
+// fee drill-in when the quote brought a split. Confirm starts the withdrawal.
 import { ChevronRight } from "lucide-vue-next";
 import { shortDestinationAddress, type WithdrawDestination } from "../../withdraw/destinations";
 import type { WithdrawFeeView } from "../../withdraw/offers";
@@ -19,6 +19,8 @@ defineProps<{
   /** What arrives, already formatted; null while the quote is in flight; undefined when there is
    *  no quote for this destination. */
   receive: string | null | undefined;
+  /** The least of `receive` that may arrive, formatted: short of it the withdrawal is not sent. */
+  atLeast?: string;
   /** The quote's fee split; null when it brought none, which keeps the caption a plain line. */
   fees: WithdrawFeeView | null;
   starting: boolean;
@@ -48,12 +50,17 @@ const emit = defineEmits<{ confirm: []; fees: [] }>();
     <dl class="mt-8 flex flex-col gap-4">
       <div v-if="receive !== undefined" class="flex items-baseline justify-between gap-4">
         <dt class="text-paragraph-l text-fg-primary">You'll receive</dt>
-        <dd class="text-heading-m text-fg-primary">
+        <dd class="text-right text-heading-m text-fg-primary">
           <span
             v-if="receive === null"
             class="inline-block h-5 w-24 animate-pulse rounded-small bg-surface-container"
           />
-          <template v-else>≈ {{ receive }}</template>
+          <template v-else>
+            ≈ {{ receive }}
+            <span v-if="atLeast" class="block text-body-s text-fg-secondary">
+              At least {{ atLeast }}
+            </span>
+          </template>
         </dd>
       </div>
       <div class="flex items-baseline justify-between gap-4">

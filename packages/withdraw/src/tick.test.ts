@@ -10,6 +10,7 @@ import { MAX_PSM_REFUSALS, withFeeMargin, type ConversionRoute } from "@getsome/
 import { bestBlockWatch } from "@getsome/testing";
 import {
   ASSET_HUB_FEE_BUFFER_CASH,
+  CommitmentUnfundableError,
   estimateDirectFeesCash,
   readKeyOnPeople,
   SWAP_HEADROOM_PCT,
@@ -1256,6 +1257,38 @@ describe("withdrawTickOnce", () => {
     // plus what the PAS sold for; nothing lands as PAS.
     expect(run.state.expectedLanding).toBe(cashSold - AH_FEE_CASH + pasTravelling / AH_RATE);
     expect(world.state.keyCash).toBe(0n);
+  });
+
+  it("makes no fee swap whose cap would leave too little CASH to land the withdrawal's minimum, on any tier", async () => {
+    const cap = (cashInFor(ED + RESERVE, RESERVES) * BigInt(100 + SWAP_HEADROOM_PCT)) / 100n;
+    const left = KEY_CASH - cap;
+    // What that CASH lands: the program's floor of 5% under the quote on the pool tiers, the most
+    // it redeems for on the PSM tier, and on the dotUSD tier itself less the 1% earmark.
+    const tiers: [ConversionRoute, bigint][] = [
+      [{ tier: "pool" }, (left * AH_RATE * 95n) / 100n],
+      [{ tier: "pool", external: "USDC" }, (((left * AH_RATE) / STABLE_PLANCK) * 95n) / 100n],
+      [PSM_SALE, psmRedeemOut(left, PSM_FEE_RATE)],
+      [{ tier: "dotusd" }, left - left / 100n],
+    ];
+    for (const [sale, landing] of tiers) {
+      const world = scriptedWorld();
+      const refused = await drive(world, 1, freshWithdrawTickState(), sale, DESTINATION_HEX, {
+        minLanding: async () => landing + 1n,
+      }).catch((error: unknown) => error);
+      expect(refused, sale.tier).toBeInstanceOf(CommitmentUnfundableError);
+      expect(refused, sale.tier).toMatchObject({ floor: landing, needed: landing + 1n });
+      expect(world.state.submits, sale.tier).toEqual([]);
+    }
+  });
+
+  it("swaps and sends under a minimum the CASH still lands once the swap and its fee are paid", async () => {
+    const world = scriptedWorld();
+    const sold = KEY_CASH - SWAP_FEE_CASH - cashInFor(ED + RESERVE, RESERVES);
+    const run = await drive(world, 3, freshWithdrawTickState(), { tier: "pool" }, DESTINATION_HEX, {
+      minLanding: async () => (sold * AH_RATE * 95n) / 100n,
+    });
+    expect(run.steps).toEqual(["swap", "convert", "done"]);
+    expect(sentXcm(world).cashSold).toBe(sold);
   });
 
   it("prices the fees a direct withdrawal takes before the sale from People's pool, for the summary", async () => {

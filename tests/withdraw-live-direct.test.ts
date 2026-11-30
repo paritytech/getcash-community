@@ -53,7 +53,12 @@ vi.mock("../lib/host-chain", () => ({
   }),
 }));
 
-import { chooseWithdrawRoute, quoteDirectReceive } from "../lib/withdraw-live";
+import {
+  chooseWithdrawRoute,
+  directMinLanding,
+  quoteDirectReceive,
+  withdrawHandoff,
+} from "../lib/withdraw-live";
 
 const PSM = { tier: "psm", external: "USDT", feeRate: 5_000 } as const;
 /** What the redeem leaves on the key of the CASH that reaches it: its fee, 0.05 CASH at the
@@ -75,6 +80,23 @@ describe("what a direct withdrawal lands per token", () => {
     // account's minimum take.
     expect(await quoteDirectReceive(400_000n, { tier: "dotusd" })).toBe(0n);
     expect(await quoteDirectReceive(450_000n + KEPT_ON_KEY, PSM)).toBe(0n);
+  });
+
+  it("holds the worker to the figure less its 1% floor and the 0.5% margin, on every tier, and the hand-off carries it", () => {
+    expect(directMinLanding(20_550_000n)).toBe(20_241_750n);
+    const handoff = withdrawHandoff({
+      sourceId: "wd:usdt-assethub",
+      n: 1,
+      key: { address: "5Key", publicKeyHex: `0x${"07".repeat(32)}` },
+      amount: 21_000_000n,
+      destination: { chain: "Asset Hub", asset: "USDT", address: "5Dest" },
+      landingHex: `0x${"aa".repeat(32)}`,
+      rail: "direct",
+      sale: PSM,
+      minLanding: directMinLanding(20_550_000n),
+      paymentExpiresAt: 1,
+    });
+    expect(handoff).toMatchObject({ ...PSM, minLanding: "20241750" });
   });
 
   it("decides the native and dotUSD without a chain read", async () => {

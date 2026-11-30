@@ -57,6 +57,7 @@ const handoff = {
   landingHex: LANDING_HEX,
   rail: "direct" as const,
   tier: "pool" as const,
+  minLanding: "20000000",
   assetHubGenesis: "0xah",
   peopleGenesis: "0xpe",
   peopleParaId: 1004,
@@ -373,7 +374,7 @@ describe("requests store: withdrawals", () => {
     expect(await requests.cancelWithdrawal(REF, { readKeyCash: async () => 0n })).toBe("refused");
   });
 
-  it("switches a held withdrawal to the pool through the worker, its hand-off untouched", async () => {
+  it("switches a held withdrawal to the pool through the worker, its hand-off keeping its sale and taking the pool's minimum", async () => {
     hosted.value = true;
     const call = vi.fn(async () => ({}));
     vi.doMock("../lib/worker-rpc", () => ({
@@ -404,12 +405,16 @@ describe("requests store: withdrawals", () => {
       await requests.reconcile("boot");
       expect(requests.get(REF)?.failure?.kind).toBe("held");
 
-      expect(await requests.switchWithdrawalToPool(REF)).toBe(true);
+      expect(await requests.switchWithdrawalToPool(REF, 19_000_000n)).toBe(true);
+      const switched = { ...psm, minLanding: "19000000" };
       const after = requests.get(REF) as WithdrawalRecord;
-      expect(after.handoff).toEqual(psm);
+      expect(after.handoff).toEqual(switched);
       expect(after.status.kind).toBe("converting");
-      expect(await stored(REF)).toMatchObject({ handoff: psm });
-      expect(call.mock.calls).toEqual([["switchWithdrawToPool", { sessionId: SESSION }]]);
+      await requests.flush();
+      expect(await stored(REF)).toMatchObject({ handoff: switched });
+      expect(call.mock.calls).toEqual([
+        ["switchWithdrawToPool", { sessionId: SESSION, minLanding: "19000000" }],
+      ]);
     } finally {
       vi.doUnmock("../lib/worker-rpc");
     }
@@ -426,7 +431,7 @@ describe("requests store: withdrawals", () => {
     });
     const requests = useRequestsStore();
     await requests.reconcile("boot");
-    expect(await requests.switchWithdrawalToPool(REF)).toBe(false);
+    expect(await requests.switchWithdrawalToPool(REF, 19_000_000n)).toBe(false);
     expect(requests.get(REF)).toMatchObject({
       handoff,
       status: { kind: "failed" },

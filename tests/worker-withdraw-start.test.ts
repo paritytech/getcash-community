@@ -1,7 +1,8 @@
 // The worker's intake of a withdrawal hand-off: the sale it names is kept on the job as the
 // surface froze it, and a hand-off without one, or with a psm route missing its fee rate, is
-// refused before anything is stored. The user's switch to the pool changes a held job's exit and
-// nothing else. And its clock: a job waiting for PSM room is off it.
+// refused before anything is stored, as is a direct one that does not say the least its
+// destination may receive. The user's switch to the pool changes a held job's exit and that
+// minimum, and nothing else. And its clock: a job waiting for PSM room is off it.
 
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { deriveKeypairWithSecret } from "@getsome/ephemeral";
@@ -48,6 +49,7 @@ const handoff = (sale: Record<string, unknown>) => ({
   },
   landingHex: hash32(0xaa),
   rail: "direct",
+  minLanding: "20000000",
   assetHubGenesis: hash32(0x11),
   peopleGenesis: hash32(0x22),
   peopleParaId: 1004,
@@ -106,7 +108,25 @@ describe("the worker's intake of a withdrawal", () => {
       JSON.stringify(handoff({ tier: "pool", external: "USDC" })),
     );
     expect(answer).toMatchObject({ sessionId: "s-1", phase: "starting" });
-    expect(storedJobs()["s-1"]).toMatchObject({ tier: "pool", external: "USDC", rail: "direct" });
+    expect(storedJobs()["s-1"]).toMatchObject({
+      tier: "pool",
+      external: "USDC",
+      rail: "direct",
+      minLanding: "20000000",
+    });
+  });
+
+  it("refuses a direct hand-off that does not say the least its destination may receive, storing nothing", async () => {
+    const engine = await freshEngine();
+    for (const minLanding of [undefined, "0", "1.5", "-1"]) {
+      expect(
+        await engine.startWithdraw(JSON.stringify({ ...handoff({ tier: "pool" }), minLanding })),
+      ).toMatchObject({
+        error: "invalid",
+        reason: expect.stringMatching(/least its destination may receive/),
+      });
+    }
+    expect(storedJobs()).toEqual({});
   });
 
   it("keeps a psm sale with the fee rate the surface was quoted", async () => {
@@ -156,10 +176,12 @@ describe("the worker's switch of a held withdrawal to the pool", () => {
     vi.useRealTimers();
   });
 
-  it("sets a held job's exit to the pool and re-arms it, keeping its sale", async () => {
+  it("sets a held job's exit to the pool and re-arms it, keeping its sale and taking the pool's minimum", async () => {
     mocks.stored.set(WITHDRAW_KEY, { "s-1": heldJob() });
     const engine = await freshEngine();
-    const answer = await engine.switchWithdrawToPool(JSON.stringify({ sessionId: "s-1" }));
+    const answer = await engine.switchWithdrawToPool(
+      JSON.stringify({ sessionId: "s-1", minLanding: "19000000" }),
+    );
     expect(answer).toMatchObject({
       sessionId: "s-1",
       phase: "starting",
@@ -173,12 +195,29 @@ describe("the worker's switch of a held withdrawal to the pool", () => {
       tier: "psm",
       external: "USDT",
       feeRate: 5_000,
+      minLanding: "19000000",
       phase: "starting",
       armedAt: NOW,
       state: { exit: "pool", submitted: true, psmRefusals: 0, waitingSince: null, workedMs: 0 },
     });
     expect(job.failure).toBeUndefined();
     expect(job.lastError).toBeUndefined();
+  });
+
+  it("refuses a switch that does not say the least the pool may land, changing nothing", async () => {
+    mocks.stored.set(WITHDRAW_KEY, { "s-1": heldJob() });
+    const engine = await freshEngine();
+    for (const minLanding of [undefined, "0"]) {
+      expect(
+        await engine.switchWithdrawToPool(JSON.stringify({ sessionId: "s-1", minLanding })),
+      ).toMatchObject({ error: "invalid", reason: expect.stringMatching(/least the destination/) });
+    }
+    expect(storedJobs()["s-1"]).toMatchObject({
+      phase: "failed",
+      failure: "held",
+      minLanding: "20000000",
+    });
+    expect((storedJobs()["s-1"]!.state as Record<string, unknown>).exit).toBeUndefined();
   });
 
   it("refuses a job that is not held, changing nothing", async () => {

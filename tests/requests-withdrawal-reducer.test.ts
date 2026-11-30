@@ -465,6 +465,22 @@ describe("withdrawal: the worker", () => {
     });
   });
 
+  it("ends a crypto withdrawal for good when it can no longer land its minimum: nothing to try again, and the key goes home", () => {
+    const residue = { whole: true, returning: true };
+    const refused = run(
+      prompted(),
+      worker(at(3), job({ phase: "failed", failure: "unfundable", fundsSeenAt: at(1), residue })),
+    );
+    expect(refused.status).toEqual({ kind: "failed", at: at(3), recoverable: false, legAt: at(1) });
+    expect(refused.failure).toMatchObject({ kind: "unfundable", step: "convert" });
+    expect(refused.residue).toEqual(residue);
+    expect(run(refused, { source: "user", at: at(4), event: "retry" })).toBe(refused);
+    expect(withdrawalTimeline(refused, { now: at(4) }).failure).toEqual({
+      action: "close",
+      text: "The price moved too far to send at least what you confirmed, so nothing was sent. Your funds are coming back to your balance.",
+    });
+  });
+
   it("fails for good at the conversion when the CASH left on the key is too small to redeem", () => {
     const seen = at(1);
     const small = run(

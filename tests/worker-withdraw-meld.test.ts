@@ -4,7 +4,8 @@
 // that figure and only after the provider's record agrees, a payment whose answer was lost is read
 // off the chain before the provider, the residue goes home through the funding engine only once
 // the payment is out, a sale that ends before its provider is paid sends the whole key home, and a
-// payment that cannot be confirmed stops the job with nothing sent anywhere.
+// payment that cannot be confirmed stops the job with nothing sent anywhere. A direct withdrawal
+// shares the way home: its key takes it when the least its destination may receive cannot land.
 
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { DepositUnpricedError } from "@getsome/funding";
@@ -1671,5 +1672,71 @@ describe("a sale on the PSM tier, in USDT", () => {
     expect(mocks.chooseRoute).not.toHaveBeenCalled();
     expect(mocks.startFunding).not.toHaveBeenCalled();
     expect(storedJob().residue).toEqual({ amount: "99999", returning: false });
+  });
+});
+
+describe("a direct withdrawal held to the least its destination may receive", () => {
+  beforeEach(() => {
+    mocks.stored.clear();
+    mocks.startFunding.mockReset();
+    mocks.startFunding.mockResolvedValue({ sessionId: "s-1/residue" });
+    mocks.withdrawTickOnce.mockReset();
+    // The CASH is still on the key on People; nothing of it reached Asset Hub.
+    mocks.keyFree = 0n;
+    mocks.keyToken = 0n;
+    mocks.keyCash = 99_000_000n;
+    vi.useFakeTimers();
+    vi.setSystemTime(NOW);
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  const { channel: _channel, meld: _meld, ...sale } = handoff();
+  const direct = { ...sale, rail: "direct", landingHex: hash32(0xaa), minLanding: "19000000000" };
+
+  /** The job between the swap and the XCM, as stored between wakes. */
+  const converting = (): StoredJob => ({
+    v: 1,
+    ...direct,
+    phase: "convert",
+    landed: false,
+    done: false,
+    createdAt: NOW - DAY,
+    armedAt: NOW - DAY,
+    lastTickAt: null,
+    state: { attempts: 1, rejections: 0, submitted: false, fundsSeenAt: NOW - DAY, workedMs: 0 },
+    leg: { handoff: null, paid: false, reading: null },
+    txs: [],
+  });
+
+  it("hands the message leg the hand-off's minimum, and sends the key home whole when it can no longer land", async () => {
+    const { CommitmentUnfundableError } = await import("@getsome/withdraw");
+    let held: bigint | undefined;
+    mocks.withdrawTickOnce.mockImplementation(
+      async (input: { minLanding: () => Promise<bigint> }) => {
+        held = await input.minLanding();
+        throw new CommitmentUnfundableError(held - 1n, held);
+      },
+    );
+    const engine = await engineWith({ "s-1": converting() });
+    await engine.tickAllWithdraw();
+    expect(held).toBe(19_000_000_000n);
+    expect(storedJob()).toMatchObject({ phase: "failed", failure: "unfundable" });
+    expect(mocks.startFunding).toHaveBeenCalledTimes(1);
+    expect(storedJob().residue).toMatchObject({ whole: true, returning: true });
+    // Over for good: a re-sent hand-off does not send it out again.
+    expect(await engine.startWithdraw(direct)).toMatchObject({ phase: "failed" });
+    await engine.tickAllWithdraw();
+    expect(mocks.withdrawTickOnce).toHaveBeenCalledTimes(1);
+  });
+
+  it("leaves the key where it is after any other failure, for the user to send again", async () => {
+    for (const failure of ["rejected", "timeout", "held"]) {
+      const engine = await engineWith({ "s-1": { ...converting(), phase: "failed", failure } });
+      expect(await engine.tickAllWithdraw(), failure).toMatchObject({ ticked: 0 });
+      expect(mocks.startFunding, failure).not.toHaveBeenCalled();
+      expect(storedJob().residue, failure).toBeUndefined();
+    }
   });
 });

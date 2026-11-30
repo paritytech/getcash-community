@@ -43,7 +43,8 @@
 // pass on the fourth try; and, on the PSM tier, the PSM refusing the redeem three times for a
 // reason waiting cannot clear, or once for one no retry can. A PSM short of room is not terminal
 // while the pair still mints: the run waits on Asset Hub, spending nothing, until a mint makes
-// room.
+// room. Terminal too is CASH that can no longer land the least the withdrawal is held to: it is
+// refused before the swap, the XCM or the exit that would spend it is sent.
 
 import type { PolkadotSigner } from "polkadot-api";
 import {
@@ -66,6 +67,7 @@ import {
   CommitmentUnfundableError,
   lessHeadroom,
   NeedsSwapError,
+  priceFundableSale,
   saleFloor,
   sizeSwap,
   sizeXcm,
@@ -271,10 +273,12 @@ export interface WithdrawTickInput {
   /** How the CASH moves to Asset Hub, as the chains answered through `chooseCashTransfer`; never
    *  decided here. */
   transfer: CashTransfer;
-  /** The least the sale must land on the destination, for a withdrawal that has promised a
-   *  provider an exact figure out of it. Read before each sizing; a sale whose floor is below it
-   *  is refused with CommitmentUnfundableError and nothing leaves People. On the PSM tier the
-   *  redeem's net is held to it instead, before it leaves the key. */
+  /** The least the withdrawal must land on the destination, in the landing asset: what a sale
+   *  promised its provider out of it, or what a direct withdrawal's user confirmed. Read before
+   *  the fee swap, which may spend all of its cap, and before each sizing: CASH that can no longer
+   *  land it is refused with CommitmentUnfundableError (`priceFundableSale`) and nothing more leaves
+   *  the key on People. On the PSM tier the exit's net is held to it too, before it leaves the key
+   *  on Asset Hub. */
   minLanding?: () => Promise<bigint>;
   tickTimeoutMs: number;
   submitTimeoutMs: number;
@@ -377,6 +381,12 @@ async function settleXcm(input: WithdrawTickInput, state: WithdrawTickState): Pr
   state.received = null;
 }
 
+/** The least the withdrawal must land, read now; undefined for one held to none. */
+const readMinLanding = (input: WithdrawTickInput): Promise<bigint | undefined> =>
+  input.minLanding === undefined
+    ? Promise.resolve(undefined)
+    : bounded(input.minLanding(), input.tickTimeoutMs, "minimum landing read");
+
 /** Counts a rejection at inclusion, and gives the run up at MAX_REJECTIONS. */
 function rejected(state: WithdrawTickState, call: TickCall, reason: string): never {
   state.rejections += 1;
@@ -469,11 +479,7 @@ export async function withdrawTickOnce(
   const needsSwap = balances.pas === 0n;
   if (!needsSwap) {
     try {
-      // The PSM tier holds its redeem to the promised floor instead, on Asset Hub.
-      const minLanding =
-        input.minLanding === undefined || input.sale.tier === "psm"
-          ? undefined
-          : await bounded(input.minLanding(), input.tickTimeoutMs, "payment floor read");
+      const minLanding = await readMinLanding(input);
       const sizing = await bounded(
         sizeXcm({
           peopleApi: input.peopleApi,
@@ -488,7 +494,7 @@ export async function withdrawTickOnce(
           sale: input.sale,
           slippagePct: input.slippagePct,
           transfer: input.transfer,
-          ...(minLanding === undefined ? {} : { minLanding }),
+          minLanding,
         }),
         input.tickTimeoutMs,
         "withdrawal sizing",
@@ -555,6 +561,22 @@ export async function withdrawTickOnce(
     input.tickTimeoutMs,
     "swap sizing",
   );
+  // The swap may spend all of its cap: what that leaves must still land the least the withdrawal
+  // is held to, or the swap is not made.
+  const minLanding = await readMinLanding(input);
+  if (minLanding !== undefined) {
+    await bounded(
+      priceFundableSale({
+        assetHubApi: input.assetHubApi,
+        route: input.sale,
+        cashOnKey: balances.cash - swap.cashInMax,
+        slippagePct: input.slippagePct,
+        minLanding,
+      }),
+      input.tickTimeoutMs,
+      "sale pricing",
+    );
+  }
   state.xcmCashSent = null;
   await input.onBeforeSubmit?.("swap");
   state.attempts += 1;
@@ -850,10 +872,10 @@ async function exitFromAssetHub(
     exit = buildPoolExit(assetHubApi, { route, cashIn, minOut: net, deliverTo });
   }
   state.waitingSince = null;
-  // A withdrawal that promised a provider an exact figure needs the exit to pay it.
-  if (input.minLanding !== undefined) {
-    const minLanding = await bounded(input.minLanding(), input.tickTimeoutMs, "payment floor read");
-    if (net < minLanding) throw new CommitmentUnfundableError(net, minLanding);
+  // The exit pays the stable: its net is what the withdrawal lands.
+  const minLanding = await readMinLanding(input);
+  if (minLanding !== undefined && net < minLanding) {
+    throw new CommitmentUnfundableError(net, minLanding);
   }
   try {
     await bounded(

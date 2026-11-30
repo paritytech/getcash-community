@@ -311,13 +311,14 @@ function applyWorker(
           recoverable: false,
         });
       case "unfundable":
-        // The price moved past what the sale promised its provider before anything left People.
-        // The worker sends the CASH home.
+        // The price moved past what the withdrawal is held to before its funds left the key: what
+        // a sale promised its provider, or the least a crypto withdrawal may land. The worker
+        // sends them home, so there is nothing to try again.
         if (rank < 1) return next;
         return failed(next, at, {
           kind: "unfundable",
           step: "convert",
-          message: job.lastError ?? "the sale can no longer pay what it promised the provider",
+          message: job.lastError ?? "the withdrawal can no longer land what it is held to",
           recoverable: false,
         });
       case "unresolved":
@@ -614,14 +615,16 @@ function applyUser(record: WithdrawalRecord, observation: UserObservation): With
       const worker = record.witnesses.worker;
       const step: SendingStep =
         worker?.known && isSendingStep(worker.phase) ? worker.phase : "swap";
-      if (worker?.known !== true) return { ...rest, status: { kind: "converting", at, step } };
-      // The failed attempt's ending is over with the retry; the transactions it filed still stand.
-      const { failure: _failure, lastError: _lastError, ...kept } = worker;
-      return {
+      const { minLanding } = observation;
+      const retried: WithdrawalRecord = {
         ...rest,
         status: { kind: "converting", at, step },
-        witnesses: { ...rest.witnesses, worker: kept },
+        ...(minLanding === undefined ? {} : { handoff: { ...rest.handoff, minLanding } }),
       };
+      if (worker?.known !== true) return retried;
+      // The failed attempt's ending is over with the retry; the transactions it filed still stand.
+      const { failure: _failure, lastError: _lastError, ...kept } = worker;
+      return { ...retried, witnesses: { ...rest.witnesses, worker: kept } };
     }
     case "sale-unfundable":
       // Only before the purse was asked: after that the worker's own floor decides.

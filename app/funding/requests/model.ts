@@ -527,7 +527,8 @@ export type WithdrawalFailureKind =
   | "expired"
   | "unknown"
   | "deposit-rejected"
-  /** The price moved past what a sale promised its provider; the CASH is still on the key. */
+  /** The price moved past what the withdrawal is held to: what a sale promised its provider, or
+   *  the least a crypto withdrawal's destination may receive. The key's funds go home. */
   | "unfundable"
   /** Whether the provider was paid cannot be told from the chain; nothing more is sent. */
   | "unresolved"
@@ -596,6 +597,10 @@ export interface WithdrawalHandoffPayload {
   tier: ConversionRoute["tier"];
   external?: Stable;
   feeRate?: number;
+  /** A direct withdrawal only: the least the destination may receive, base units of the asset it
+   *  lands, from the figure the user confirmed. The worker refuses the withdrawal rather than
+   *  land less, and the funds go home. A switch to the pool sets the pool's own. */
+  minLanding?: string;
   assetHubGenesis: string;
   peopleGenesis: string;
   peopleParaId: number;
@@ -720,18 +725,19 @@ export interface WithdrawJobView {
   }[];
   /** The provider's latest word on the sale, once the worker has paid it. */
   rail?: SwapStatusResult;
-  /** A fiat sale only: what the sale left on the key once the provider was paid, planck, and its
-   *  way home as CASH. */
+  /** What a fiat sale left on the key once the provider was paid, planck, and its way home as
+   *  CASH; or the whole key of a withdrawal that ended with its funds still on it. */
   residue?: WithdrawalResidue;
 }
 
-/** What a fiat sale left on its key: sent home as CASH through the funding engine, or kept on
+/** What a withdrawal left on its key: sent home as CASH through the funding engine, or kept on
  *  the key when too small to be worth the fees of the way back. */
 export interface WithdrawalResidue {
   /** Planck left on the key once the provider was paid; absent for a whole return. */
   amount?: string;
   returning: boolean;
-  /** The sale ended before the provider was paid, and everything the key held goes home. */
+  /** The withdrawal ended with its funds still on the key, a sale before its provider was paid or
+   *  a crypto withdrawal that could not land its minimum, and everything the key held goes home. */
   whole?: boolean;
   /** The CASH it came back as reached the purse. */
   returned?: boolean;
@@ -782,7 +788,7 @@ export interface WithdrawalRecord {
   failure?: WithdrawalFailure;
   /** A fiat sale only: the provider's order behind the rail. */
   sale?: MeldSale;
-  /** A fiat sale only: what it left on the key, once the worker reported it. */
+  /** What the withdrawal left on the key, once the worker reported it. */
   residue?: WithdrawalResidue;
   /** Base units of CASH the key was seen holding, once seen. */
   paidAmount?: string;
@@ -851,7 +857,8 @@ export type Observation =
   | { source: "clock"; at: number }
   /** A withdrawal's cancel carries no deadline: `depositExpiresAt` is 0. */
   | { source: "user"; at: number; event: "cancelled"; depositExpiresAt: number }
-  | { source: "user"; at: number; event: "retry" }
+  /** A withdrawal's switch to the pool is a retry that carries the pool's `minLanding`. */
+  | { source: "user"; at: number; event: "retry"; minLanding?: string }
   | { source: "user"; at: number; event: "meld-submitted" }
   | { source: "user"; at: number; event: "deposit-skipped" }
   /** The buyer took the mismatch sheet's offer: the request now asks for what arrived and pays
