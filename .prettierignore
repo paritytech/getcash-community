@@ -6,3 +6,6 @@ coverage/
 .papi/
 public/fonts/
 pnpm-lock.yaml
+contracts/dependencies/
+contracts/out/
+contracts/cache/
