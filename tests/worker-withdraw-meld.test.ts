@@ -1731,6 +1731,24 @@ describe("a direct withdrawal held to the least its destination may receive", ()
     expect(mocks.withdrawTickOnce).toHaveBeenCalledTimes(1);
   });
 
+  it("sends home what a sale that missed its floor left on the key's Asset Hub account: the CASH, ahead of the native that travelled with it, or the native a stable's first hop bought", async () => {
+    const { CommitmentUnfundableError } = await import("@getsome/withdraw");
+    mocks.withdrawTickOnce.mockRejectedValue(new CommitmentUnfundableError(0n, 19_000_000_000n));
+    mocks.keyCash = 0n;
+    const missed = [
+      [{}, { cash: 4_995_779n, native: 2_000_000_000n }, { tier: "dotusd" }],
+      [{ external: "USDC" }, { cash: 0n, native: 24_220_959_884n }, { tier: "pool" }],
+    ] as const;
+    for (const [sale, onKey, route] of missed) {
+      mocks.keyToken = onKey.cash;
+      mocks.keyFree = onKey.native;
+      const engine = await engineWith({ "s-1": { ...converting(), ...sale } });
+      await engine.tickAllWithdraw();
+      expect(storedJob().residue, route.tier).toMatchObject({ whole: true, returning: true });
+      expect(storedJob().residue.route, route.tier).toEqual(route);
+    }
+  });
+
   it("leaves the key where it is after any other failure, for the user to send again", async () => {
     for (const failure of ["rejected", "timeout", "held"]) {
       const engine = await engineWith({ "s-1": { ...converting(), phase: "failed", failure } });

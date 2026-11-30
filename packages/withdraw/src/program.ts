@@ -16,8 +16,13 @@
 // tiers the other way round: the pool sells the CASH for PAS, and for a stable sells that PAS
 // again on the stable's pool; the dotUSD tier keeps the CASH and lands it as it is. Whatever the
 // tier, the PAS that travelled with the CASH ends up in the landing asset too, so one asset is
-// deposited. The program names an asset claimer so a trap on Asset Hub is recoverable: the key,
-// as its own signed origin names it there, so the key itself can claim the trap back.
+// deposited. A hop that misses its floor stops the program with the funds still in the holding,
+// so the program first sets an appendix, which Asset Hub runs however the program ends: it
+// deposits what the holding still has on the key's own account there, where the tick finds it
+// (tick.ts), and nothing after a program that completed. Only dust is left to trap then, the fee
+// Asset Hub refunds after the program and a travelling PAS under the existential deposit. The
+// program names the key as the claimer of a trap, as its own signed origin names it there, so
+// the key itself can claim one back.
 //
 // The PSM tier makes no sale in the XCM: its program is the dotUSD one aimed at the key's own
 // Asset Hub account, and the key then redeems the CASH there in a signed batch (redeem.ts). An
@@ -136,13 +141,31 @@ export function buildSwap(peopleApi: PeopleApi, args: SwapArgs) {
   } as never);
 }
 
-/** The program Asset Hub runs on arrival: claim hint, the sale, deposit everything to the
- *  destination. Keyed as Asset Hub sees the assets. The pool tiers refund the fee surplus into
- *  the sale. Each deposit counts what the holding can carry by then. */
+/** The program Asset Hub runs on arrival: claim hint, the appendix, the sale, deposit everything
+ *  to the destination. Keyed as Asset Hub sees the assets. The pool tiers refund the fee surplus
+ *  into the sale. Each deposit counts what the holding can carry by then. */
 function remoteProgram(destinationHex: string, claimerHex: string, sale: Sale) {
   const hints = {
     type: "SetHints",
     value: { hints: [{ type: "AssetClaimer", value: { location: claimer(claimerHex) } }] },
+  };
+  // What the holding can carry: the CASH, the stable a second hop buys, and the native.
+  const holdable = [
+    CASH_ON_ASSET_HUB,
+    ...(sale.tier === "pool" && sale.external !== undefined
+      ? [STABLE_TOKENS[sale.external].location]
+      : []),
+    NATIVE_ON_ASSET_HUB,
+  ];
+  // Runs however the program ends, and finds the holding empty after one that completed. After a
+  // hop that missed its floor it deposits what is left on the key. One deposit per asset, since a
+  // deposit is all or nothing and an asset under its minimum balance would take the rest into the
+  // trap; the native last, as only the PAS that travelled can be under its minimum and the
+  // appendix stops at a deposit that fails. No RefundSurplus: after a second hop that missed it
+  // would put CASH under its minimum in the holding.
+  const appendix = {
+    type: "SetAppendix",
+    value: holdable.map((id) => deposit(allOf(id), claimerHex)),
   };
   // The dotUSD tier keeps the CASH and sells only the PAS that travelled, dust at any price, so
   // the destination gets dotUSD alone and never a native deposit it may be too small for. The
@@ -163,9 +186,10 @@ function remoteProgram(destinationHex: string, claimerHex: string, sale: Sale) {
         ];
   return [
     hints,
+    appendix,
     { type: "RefundSurplus" },
     ...hops,
-    deposit(allCounted(hops.length === 2 ? 3 : 2), destinationHex),
+    deposit(allCounted(holdable.length), destinationHex),
   ];
 }
 
@@ -182,7 +206,8 @@ export interface WithdrawXcmArgs {
   sale: Sale;
   /** The account the funds land on, Asset Hub public key hex: the key itself on the PSM tier. */
   destinationHex: string;
-  /** The account that may claim a trap on Asset Hub, public key hex. */
+  /** The account a sale that misses its floor leaves its funds on, and that may claim a trap on
+   *  Asset Hub, public key hex: the key. */
   claimerHex: string;
   assetHubParaId: number;
   peopleParaId: number;

@@ -642,6 +642,7 @@ function scriptedWorld(
   const readKeyOnAssetHub = async () => ({
     cash: state.keyCashAh,
     usdt: state.keyUsdtAh,
+    native: 0n,
     nonce: state.keyNonceAh,
   });
 
@@ -792,6 +793,7 @@ describe("withdrawTickOnce", () => {
     expect(preserveOrigin).toBe(false);
     expect(program.map((i) => i.type)).toEqual([
       "SetHints",
+      "SetAppendix",
       "RefundSurplus",
       "ExchangeAsset",
       "DepositAsset",
@@ -1249,6 +1251,7 @@ describe("withdrawTickOnce", () => {
     const { cashSold, pasTravelling, program } = sentXcm(world);
     expect(program.map((i) => i.type)).toEqual([
       "SetHints",
+      "SetAppendix",
       "RefundSurplus",
       "ExchangeAsset",
       "DepositAsset",
@@ -1289,6 +1292,46 @@ describe("withdrawTickOnce", () => {
     });
     expect(run.steps).toEqual(["swap", "convert", "done"]);
     expect(sentXcm(world).cashSold).toBe(sold);
+  });
+
+  it("ends a withdrawal whose sale missed its floor once Asset Hub's finalized head shows what the program left on the key, and for nothing less", async () => {
+    // What a miss leaves at the least: the CASH that travelled past the earmark when the first
+    // hop missed, the native that hop was held to when a stable's second did.
+    const misses: [
+      ConversionRoute,
+      "cash" | "native",
+      (xcm: ReturnType<typeof sentXcm>) => bigint,
+    ][] = [
+      [{ tier: "pool" }, "cash", (xcm) => xcm.cashSold - xcm.earmark],
+      [
+        { tier: "pool", external: "USDC" },
+        "native",
+        (xcm) => (xcm.cashSold * AH_RATE * 95n) / 100n,
+      ],
+    ];
+    for (const [sale, asset, leftOf] of misses) {
+      const world = scriptedWorld({ arrivalAfterReads: Number.POSITIVE_INFINITY });
+      const state = freshWithdrawTickState();
+      await drive(world, 2, state, sale);
+      const left = leftOf(sentXcm(world));
+      // One unit short of it at the best head: not the program's.
+      const onKey = { best: left - 1n, finalized: 0n };
+      const tick = () =>
+        drive(world, 1, state, sale, DESTINATION_HEX, {
+          readKeyOnAssetHub: async (_hex, at) => ({
+            ...(await world.readKeyOnAssetHub()),
+            [asset]: onKey[at],
+          }),
+        });
+      expect((await tick()).steps, asset).toEqual(["await-arrival"]);
+      // All of it, in a block the chain may yet replace.
+      onKey.best = left;
+      expect((await tick()).steps, asset).toEqual(["await-arrival"]);
+      onKey.finalized = left;
+      const ended = await tick().catch((error: unknown) => error);
+      expect(ended, asset).toBeInstanceOf(CommitmentUnfundableError);
+      expect(ended, asset).toMatchObject({ floor: 0n, needed: state.arrivalFloor });
+    }
   });
 
   it("prices the fees a direct withdrawal takes before the sale from People's pool, for the summary", async () => {

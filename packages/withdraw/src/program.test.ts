@@ -2,6 +2,7 @@
 // carries, how CASH is keyed on each side, and the sale per tier inside the remote program.
 
 import { describe, expect, it } from "vitest";
+import { TOKENS } from "@getsome/core";
 import { CASH_LOCATION } from "@getsome/people";
 import { PEOPLE_NATIVE } from "./paseo";
 import {
@@ -131,6 +132,7 @@ describe("withdrawal transactions", () => {
     expect(t.assets[0]!.value.value.value).toBe(2);
     expect(t.remote_xcm.map((i) => i.type)).toEqual([
       "SetHints",
+      "SetAppendix",
       "RefundSurplus",
       "ExchangeAsset",
       "DepositAsset",
@@ -180,7 +182,7 @@ describe("withdrawal transactions", () => {
     buildWithdrawXcm(api, XCM);
     const execute = seen.execute as { message: { value: Instruction[] } };
     const transfer = execute.message.value[2]!.value as { remote_xcm: Instruction[] };
-    const [hints, , exchange, deposit] = transfer.remote_xcm;
+    const [hints, , , exchange, deposit] = transfer.remote_xcm;
     const claimer = (hints!.value as { hints: Array<{ value: { location: unknown } }> }).hints[0]!
       .value.location;
     // Named under the relay network, as the key's own signed origin is on Asset Hub, so the key
@@ -218,12 +220,13 @@ describe("withdrawal transactions", () => {
     });
     expect(program.map((i) => i.type)).toEqual([
       "SetHints",
+      "SetAppendix",
       "RefundSurplus",
       "ExchangeAsset",
       "ExchangeAsset",
       "DepositAsset",
     ]);
-    const [, , first, second, deposit] = program;
+    const [, , , first, second, deposit] = program;
     expect((first!.value as Exchange).want[0]!.fun.value).toBe(700_000_000n);
     // The second hop gives every unit of the native the first bought, named so stable dust in
     // the holding cannot be picked, and wants USDC as Asset Hub keys it.
@@ -239,19 +242,37 @@ describe("withdrawal transactions", () => {
     expect(depositCount(deposit!)).toBe(3);
   });
 
+  it("sets an appendix that deposits each asset the holding can carry on the key, one at a time, the native last", () => {
+    const appendixOf = (sale: Sale) => {
+      const appendix = remoteProgramFor(sale)[1]!;
+      expect(appendix.type).toBe("SetAppendix");
+      return (appendix.value as Instruction[]).map((deposit) => {
+        const { assets } = deposit.value as { assets: Exchange["give"] };
+        return [deposit.type, assets.value.type, assets.value.value.id, beneficiaryOf(deposit)];
+      });
+    };
+    const onKey = (id: unknown) => ["DepositAsset", "AllOf", id, XCM.claimerHex];
+    const native = { parents: 1, interior: { type: "Here" } };
+    expect(appendixOf(SALE)).toEqual([onKey(CASH_ON_ASSET_HUB), onKey(native)]);
+    expect(
+      appendixOf({ tier: "pool", external: "USDC", minNativeOut: 700_000_000n, minOut: 68_000n }),
+    ).toEqual([onKey(CASH_ON_ASSET_HUB), onKey(TOKENS.USDC.location), onKey(native)]);
+  });
+
   it("keeps the CASH on the dotUSD tier and sells only the PAS that travelled for it", () => {
     const program = remoteProgramFor({ tier: "dotusd" });
     expect(program.map((i) => i.type)).toEqual([
       "SetHints",
+      "SetAppendix",
       "RefundSurplus",
       "ExchangeAsset",
       "DepositAsset",
     ]);
-    const hop = program[2]!.value as Exchange;
+    const hop = program[3]!.value as Exchange;
     expect(hop.give.value.value.id).toEqual({ parents: 1, interior: { type: "Here" } });
     expect(hop.want[0]!.id).toEqual(CASH_ON_ASSET_HUB);
     expect(hop.want[0]!.fun.value).toBe(1n);
-    expect(depositCount(program[3]!)).toBe(2);
+    expect(depositCount(program[4]!)).toBe(2);
   });
 
   it("lands the CASH on the key itself on the PSM tier, the dotUSD program aimed there, with no origin kept", () => {
@@ -265,11 +286,12 @@ describe("withdrawal transactions", () => {
     expect(transfer.remote_xcm).toEqual(remoteProgramFor({ tier: "dotusd" }, key));
     expect(transfer.remote_xcm.map((i) => i.type)).toEqual([
       "SetHints",
+      "SetAppendix",
       "RefundSurplus",
       "ExchangeAsset",
       "DepositAsset",
     ]);
-    expect(beneficiaryOf(transfer.remote_xcm[3]!)).toBe(key);
+    expect(beneficiaryOf(transfer.remote_xcm[4]!)).toBe(key);
     // The stand-in clears the origin on every tier.
     expect(standInOf({ ...XCM, sale })[3]).toEqual({ type: "ClearOrigin" });
     expect(standInOf(XCM)[3]).toEqual({ type: "ClearOrigin" });
@@ -288,6 +310,7 @@ describe("withdrawal transactions", () => {
       "ReceiveTeleportedAsset",
       "ClearOrigin",
       "SetHints",
+      "SetAppendix",
       "RefundSurplus",
       "ExchangeAsset",
       "DepositAsset",
@@ -313,6 +336,7 @@ describe("withdrawal transactions", () => {
       "WithdrawAsset",
       "ClearOrigin",
       "SetHints",
+      "SetAppendix",
       "RefundSurplus",
       "ExchangeAsset",
       "DepositAsset",

@@ -76,7 +76,7 @@ const LONGEST_AMOUNT = 2n ** 63n;
 /** The CASH a PSM-tier withdrawal has to redeem out of what the key holds on People: all of it
  *  but the earmark for Asset Hub's fees. The figure the PSM's room is judged on at quote time;
  *  the redeem itself, and what a sale is quoted, are sized from what reaches the key on Asset
- *  Hub. */
+ *  Hub. On the other tiers, the least a first hop that misses its floor leaves on the key there. */
 export const redeemAmountOf = (cashOnKey: bigint): bigint =>
   cashOnKey - destinationEarmark(cashOnKey, ASSET_HUB_FEE_BUFFER_CASH);
 
@@ -260,7 +260,8 @@ export interface SizeXcmInput {
   /** The Asset Hub account that receives the funds, 32-byte public key hex. The PSM tier's XCM
    *  lands on the key instead, and the redeem pays here. */
   destinationHex: string;
-  /** The Asset Hub account that may claim a trapped program; defaults to the key. */
+  /** The Asset Hub account a sale that misses its floor leaves its funds on, and that may claim
+   *  what a program traps; defaults to the key. */
   claimerHex?: string;
   assetHubParaId: number;
   peopleParaId: number;
@@ -279,8 +280,9 @@ export interface SizeXcmInput {
  * promised its provider, with its fee and what the key keeps to stay alive, or the least a direct
  * withdrawal's user confirmed. Thrown before anything leaves People, with the CASH still on the
  * key there, beside the PAS its fee swap bought once that ran; on the PSM tier at the exit too,
- * with the CASH on the key's own Asset Hub account. Terminal for the withdrawal: the worker sends
- * the key's funds home.
+ * with the CASH on the key's own Asset Hub account; and once a sale missed its floor on Asset Hub
+ * and landed nothing, with what its program held on that account. Terminal for the withdrawal:
+ * the worker sends the key's funds home.
  */
 export class CommitmentUnfundableError extends Error {
   constructor(
@@ -462,8 +464,7 @@ export function fundableLanding(sale: Sale, cashOnKey: bigint): bigint {
 export interface FundableSaleInput extends PriceSaleInput {
   /** The least the withdrawal must land: what a sale promised its provider out of it, or what a
    *  direct withdrawal's user confirmed. A landing below it is refused rather than the floor
-   *  raised: a tighter floor than the pool supports fails the program on Asset Hub and traps the
-   *  funds there. */
+   *  raised: a tighter floor than the pool supports is a sale that misses on Asset Hub. */
   minLanding?: bigint;
 }
 

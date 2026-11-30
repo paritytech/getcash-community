@@ -311,9 +311,10 @@ function applyWorker(
           recoverable: false,
         });
       case "unfundable":
-        // The price moved past what the withdrawal is held to before its funds left the key: what
-        // a sale promised its provider, or the least a crypto withdrawal may land. The worker
-        // sends them home, so there is nothing to try again.
+        // The price moved past what the withdrawal is held to, what a sale promised its provider
+        // or the least a crypto withdrawal may land: before its funds left the key, or under its
+        // sale on Asset Hub, which left them on the key there. The worker sends them home, so
+        // there is nothing to try again.
         if (rank < 1) return next;
         return failed(next, at, {
           kind: "unfundable",

@@ -139,10 +139,10 @@ const saveJobs = () => store.save();
  *   landed,                                  // the message leg is done: the funds are on Asset Hub
  *   done, createdAt, armedAt, lastTickAt, lastError?,
  *   state: { attempts, rejections, submitted, xcmSigned?, xcmBlock?, xcmHash?, arrived?,
- *            received?, destinationBefore, expectedLanding, arrivalFloor, fundsSeenAt, psmRefusals,
- *            waitingSince, exit?, redeemSubmitted?, redeemNonce?, redeemAnchor?, redeemCashIn?,
- *            redeemBlock?, redeemHash?, workedMs },
- *                                            // the three amounts as decimal strings or null;
+ *            received?, destinationBefore, expectedLanding, arrivalFloor, nativeFloor,
+ *            fundsSeenAt, psmRefusals, waitingSince, exit?, redeemSubmitted?, redeemNonce?,
+ *            redeemAnchor?, redeemCashIn?, redeemBlock?, redeemHash?, workedMs },
+ *                                            // the four amounts as decimal strings or null;
  *                                            // exit: where the PSM tier's CASH leaves the key
  *                                            // on Asset Hub, "psm" unless the user chose the
  *                                            // pool from a hold; redeemSubmitted: that exit's
@@ -883,8 +883,9 @@ const unrevivable = (record) => goesHomeWhole(record) || record.failure === "unr
  * would take the provider's figure too, and one below `residueReturnFloor`, or that its own fees
  * would take, stays on the key. A sale that ended unpaid sends everything, wherever it is: the
  * CASH still on People when the price moved, the token on Asset Hub when the provider closed the
- * order, the CASH on Asset Hub when the PSM tier's exit could not pay the promise. A direct
- * withdrawal that could not land its minimum goes home the same way, from wherever its CASH is.
+ * order, the CASH on Asset Hub when the PSM tier's exit could not pay the promise or the sale
+ * missed its floor there, the native on Asset Hub when a stable's second hop did. A direct
+ * withdrawal that could not land its minimum goes home the same way, from wherever its funds are.
  * The exchange is held to the bound the sale itself went out under.
  */
 async function sendHome(record, kind) {
@@ -920,12 +921,20 @@ async function sendHome(record, kind) {
         throw new Error("waiting for the payment to be final before the residue goes home");
       }
     }
-    // Only a sale that ended unpaid can have its CASH still on the key: a paid one has redeemed
-    // it, and what the redeem left is dust.
-    const cash =
-      kind === "whole" ? await readKey(TOKENS.CASH.assetHubId, "key cash read on asset hub") : 0n;
-    if (held >= residueReturnFloor(token) || cash >= residueReturnFloor(TOKENS.CASH)) {
-      route = await wayHomeRoute(assetHubApi, sale, held, cash);
+    // Only a job that ended whole can still have on the key the CASH its sale never sold, or the
+    // native a stable's second hop never did: a paid one sold both, and what that left is dust.
+    const unsold = (assetHubId, what) => (kind === "whole" ? readKey(assetHubId, what) : 0n);
+    const cash = await unsold(TOKENS.CASH.assetHubId, "key cash read on asset hub");
+    const native =
+      token.assetHubId === undefined
+        ? held
+        : await unsold(undefined, "key native read on asset hub");
+    if (
+      held >= residueReturnFloor(token) ||
+      cash >= residueReturnFloor(TOKENS.CASH) ||
+      native >= residueReturnFloor(TOKENS.PAS)
+    ) {
+      route = await wayHomeRoute(assetHubApi, sale, held, cash, native);
       terms = await sizeWayHome(record, route);
     }
     if (terms === null) {
@@ -942,7 +951,7 @@ async function sendHome(record, kind) {
         record.residue = { whole: true, returning: false };
         return;
       }
-      route ??= await wayHomeRoute(assetHubApi, sale, held, cash);
+      route ??= await wayHomeRoute(assetHubApi, sale, held, cash, native);
     }
   } finally {
     client.destroy();
@@ -962,18 +971,19 @@ async function sendHome(record, kind) {
 }
 
 /**
- * The funding route a sale's key takes home. CASH the PSM tier landed on the key and never
- * redeemed goes home as it is, on the dotUSD tier. The native takes the pool, as every native
- * deposit does. A stable, the PSM's external, is minted back through the PSM when it can serve
- * `held` and swapped through the stable pool otherwise, the way a stable deposit on the on-ramp
- * is.
+ * The funding route a job's key takes home, which carries one asset. CASH on the key, what the
+ * PSM tier landed and never redeemed or what a sale that missed its floor left, goes home as it
+ * is, on the dotUSD tier, ahead of anything beside it: the sale was not made, so the CASH is what
+ * the key is worth. The native takes the pool, as every native deposit does: a sale's own
+ * landing, or what a stable's first hop bought when the second missed and no stable came of it.
+ * A stable, the PSM's external, is minted back through the PSM when it can serve `held` and
+ * swapped through the stable pool otherwise, the way a stable deposit on the on-ramp is.
  */
-async function wayHomeRoute(assetHubApi, sale, held, cash) {
-  if (held < residueReturnFloor(depositTokenOf(sale)) && cash >= residueReturnFloor(TOKENS.CASH)) {
-    return { tier: "dotusd" };
-  }
-  if (sale.external === undefined) return { tier: "pool" };
+async function wayHomeRoute(assetHubApi, sale, held, cash, native) {
+  if (cash >= residueReturnFloor(TOKENS.CASH)) return { tier: "dotusd" };
   const token = depositTokenOf(sale);
+  const boughtNative = held < residueReturnFloor(token) && native >= residueReturnFloor(TOKENS.PAS);
+  if (sale.external === undefined || boughtNative) return { tier: "pool" };
   // The one tier this worker decides. Every other route is the surface's, frozen on the hand-off
   // with the figure the user was quoted; no user was quoted a figure for the residue.
   return bounded(
@@ -1208,6 +1218,7 @@ async function tickRecord(record, nowMs) {
     state.destinationBefore = asBig(record.state.destinationBefore, null);
     state.expectedLanding = asBig(record.state.expectedLanding, null);
     state.arrivalFloor = asBig(record.state.arrivalFloor, null);
+    state.nativeFloor = asBig(record.state.nativeFloor, null);
     state.fundsSeenAt = record.state.fundsSeenAt ?? null;
     state.psmRefusals = record.state.psmRefusals ?? 0;
     state.waitingSince = record.state.waitingSince ?? null;
@@ -1236,6 +1247,7 @@ async function tickRecord(record, nowMs) {
           state.destinationBefore === null ? null : String(state.destinationBefore),
         expectedLanding: state.expectedLanding === null ? null : String(state.expectedLanding),
         arrivalFloor: state.arrivalFloor === null ? null : String(state.arrivalFloor),
+        nativeFloor: state.nativeFloor === null ? null : String(state.nativeFloor),
         fundsSeenAt: state.fundsSeenAt,
         psmRefusals: state.psmRefusals,
         waitingSince: state.waitingSince,
@@ -1290,11 +1302,12 @@ async function tickRecord(record, nowMs) {
           readDestinationOnAssetHub: (hex) =>
             readDestinationBalance(assetHubApi, hex, landingToken.assetHubId),
           readKeyOnAssetHub: async (hex, at) => {
-            const [{ free: cash, nonce }, usdt] = await Promise.all([
-              readAssetHubAccount(assetHubApi, hex, TOKENS.CASH, { at }),
+            const [{ free: native, nonce }, cash, usdt] = await Promise.all([
+              readAssetHubAccount(assetHubApi, hex, TOKENS.PAS, { at }),
+              readDestinationBalance(assetHubApi, hex, TOKENS.CASH.assetHubId, { at }),
               readDestinationBalance(assetHubApi, hex, landingToken.assetHubId, { at }),
             ]);
-            return { cash, usdt, nonce };
+            return { cash, usdt, native, nonce };
           },
           now: Date.now,
           // Persisted before the broadcast leaves.
@@ -1400,9 +1413,9 @@ export async function tickAllWithdraw() {
             fail(record, "too-small", error.message);
           } else if (error instanceof CommitmentUnfundableError && !submitMayLand(record, nowMs)) {
             // The price moved past what the withdrawal is held to, the payment a sale promised
-            // its provider or the least a direct one may land, before the funds left the key.
-            // They go home (see `returnDue`). Not while an earlier submit may still land, which
-            // would move them on.
+            // its provider or the least a direct one may land: before the funds left the key, or
+            // under the sale on Asset Hub, which left them on the key there. They go home (see
+            // `returnDue`). Not while an earlier submit may still land, which would move them on.
             fail(record, "unfundable", error.message);
           } else {
             // Other errors are transient; the next wake retries.

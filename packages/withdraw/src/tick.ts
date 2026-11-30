@@ -30,9 +30,9 @@
 // exit's nonce with its CASH gone. The success screen shows what the destination received: the
 // PSM's exact net, or else the gain measured on the destination (`received`). Nothing is followed
 // through block history: hosts serve the current head and nothing older, and a run that resumes
-// after a reload has no memory but the persisted state. A program that fails on Asset Hub traps
-// its assets there and never shows on the destination; the run holds until the driver's bound,
-// and the claimer named in the program can recover the assets.
+// after a reload has no memory but the persisted state. A sale that misses its floor on Asset Hub
+// never shows on the destination: the program deposits what it still holds on the key's own
+// account there, and the key holding that much ends the run (`leftByMiss`).
 //
 // BALANCE-DRIVEN AND RE-ENTRANT: every tick reads the key's CASH and PAS and acts at most once.
 // PAS on the key means the swap happened; the XCM is next; the XCM's CASH on the key's Asset Hub
@@ -44,7 +44,8 @@
 // reason waiting cannot clear, or once for one no retry can. A PSM short of room is not terminal
 // while the pair still mints: the run waits on Asset Hub, spending nothing, until a mint makes
 // room. Terminal too is CASH that can no longer land the least the withdrawal is held to: it is
-// refused before the swap, the XCM or the exit that would spend it is sent.
+// refused before the swap, the XCM or the exit that would spend it is sent. And so is a sale that
+// missed its floor on Asset Hub, once the finalized head there shows its funds back on the key.
 
 import type { PolkadotSigner } from "polkadot-api";
 import {
@@ -68,6 +69,7 @@ import {
   lessHeadroom,
   NeedsSwapError,
   priceFundableSale,
+  redeemAmountOf,
   saleFloor,
   sizeSwap,
   sizeXcm,
@@ -197,6 +199,10 @@ export interface WithdrawTickState {
    *  slippage. On the PSM tier, the least CASH the key must hold on Asset Hub for it: what the
    *  XCM carries past its fee earmark, which lands whole. Null once it was seen. */
   arrivalFloor: bigint | null;
+  /** The native the first hop of that XCM's sale is held to when a second sells it on for a
+   *  stable: what a second hop that misses leaves on the key's Asset Hub account, at the least
+   *  (`leftByMiss`). Null on any other sale. */
+  nativeFloor: bigint | null;
   /** When the first tick saw CASH (ms); null while the payment is still awaited. */
   fundsSeenAt: number | null;
   /** PSM refusals of the redeem waiting cannot clear, the pair's pause or a shortfall of room
@@ -241,6 +247,7 @@ export const freshWithdrawTickState = (): WithdrawTickState => ({
   destinationBefore: null,
   expectedLanding: null,
   arrivalFloor: null,
+  nativeFloor: null,
   fundsSeenAt: null,
   psmRefusals: 0,
   waitingSince: null,
@@ -261,7 +268,8 @@ export interface WithdrawTickInput {
   /** The Asset Hub account that receives the funds, 32-byte public key hex: the key itself for a
    *  provider rail, which pays the provider from it afterwards. */
   destinationHex: string;
-  /** The Asset Hub account that may claim a trapped program; defaults to the key. */
+  /** The Asset Hub account a sale that misses its floor leaves its funds on, and that may claim
+   *  what a program traps; defaults to the key. */
   claimerHex?: string;
   assetHubParaId: number;
   peopleParaId: number;
@@ -297,12 +305,13 @@ export interface WithdrawTickInput {
     ss58: string,
     at: "best" | "finalized",
   ) => Promise<{ cash: bigint; pas: bigint }>;
-  /** The key's CASH and USDT on Asset Hub, and its nonce there, at the best head or the finalized
-   *  one, for the PSM tier. The finalized one only settles an exit as the XCM's is settled. */
+  /** The key's CASH, USDT and native on Asset Hub, and its nonce there, at the best head or the
+   *  finalized one: for the PSM tier, and for a sale that missed its floor. The finalized one only
+   *  settles an exit as the XCM's is settled, and a miss seen at the best head. */
   readKeyOnAssetHub: (
     hex: string,
     at: "best" | "finalized",
-  ) => Promise<{ cash: bigint; usdt: bigint; nonce: number }>;
+  ) => Promise<{ cash: bigint; usdt: bigint; native: bigint; nonce: number }>;
   /** The destination's balance in the landing asset on Asset Hub at the best head
    *  (`readDestinationBalance`). */
   readDestinationOnAssetHub: (destinationHex: string) => Promise<bigint>;
@@ -381,6 +390,34 @@ async function settleXcm(input: WithdrawTickInput, state: WithdrawTickState): Pr
   state.received = null;
 }
 
+/** The key's own account on Asset Hub, read at one head. */
+const keyOnAssetHub = (input: WithdrawTickInput, at: "best" | "finalized") =>
+  bounded(
+    input.readKeyOnAssetHub(input.key.publicKeyHex, at),
+    input.tickTimeoutMs,
+    `key read on Asset Hub (${at})`,
+  );
+
+/**
+ * Whether the key's Asset Hub account, read at one head, holds what the program leaves on it when
+ * a hop of the sale misses its floor: all the CASH that travelled past the fee earmark when the
+ * first did, or the native the first bought, at least its floor, when a stable's second did. Both
+ * are figures the XCM itself fixed, each close to all the withdrawal is worth, so nothing less
+ * that anyone sends the key is taken for a miss.
+ */
+const leftByMiss = (state: WithdrawTickState, onKey: { cash: bigint; native: bigint }): boolean =>
+  (state.xcmCashSent !== null && onKey.cash >= redeemAmountOf(state.xcmCashSent)) ||
+  (state.nativeFloor !== null && onKey.native >= state.nativeFloor);
+
+/**
+ * Whether the sale missed its floor on Asset Hub for good. Seen at the best head, the finalized
+ * one has the last word, as it has on a block: the run ends on a miss, and a block the chain
+ * replaces may yet run the sale.
+ */
+const saleMissed = async (input: WithdrawTickInput, state: WithdrawTickState): Promise<boolean> =>
+  leftByMiss(state, await keyOnAssetHub(input, "best")) &&
+  leftByMiss(state, await keyOnAssetHub(input, "finalized"));
+
 /** The least the withdrawal must land, read now; undefined for one held to none. */
 const readMinLanding = (input: WithdrawTickInput): Promise<bigint | undefined> =>
   input.minLanding === undefined
@@ -431,9 +468,15 @@ export async function withdrawTickOnce(
     // Either alone is not an arrival.
     const cashGone = xcmRan(state, balances.cash);
     const gained = destination - state.destinationBefore;
-    const landed =
-      gained >= (state.arrivalFloor ?? landingFloor(state.expectedLanding, input.slippagePct));
-    if (!cashGone || !landed) return { step: "await-arrival", balances, submitted: false };
+    const floor = state.arrivalFloor ?? landingFloor(state.expectedLanding, input.slippagePct);
+    if (!cashGone || gained < floor) {
+      // The sale missed its floor and landed nothing: the withdrawal is over, and what the
+      // program left on the key goes home from there.
+      if (cashGone && (await saleMissed(input, state))) {
+        throw new CommitmentUnfundableError(0n, floor);
+      }
+      return { step: "await-arrival", balances, submitted: false };
+    }
     // What the sale delivered at the market's price, not what its dry run expected. A gain past
     // what the sale can land holds someone else's deposit too, so the dry run's figure stands in.
     state.arrived = true;
@@ -513,6 +556,9 @@ export async function withdrawTickOnce(
         );
         state.expectedLanding = sizing.landed;
         state.arrivalFloor = arrivalFloor(sizing, input.slippagePct);
+        const { sale } = sizing.args;
+        state.nativeFloor =
+          sale.tier === "pool" && sale.external !== undefined ? sale.minNativeOut : null;
       }
       state.xcmSigned = true;
       state.xcmCashSent = sizing.args.cashToSend;
@@ -640,14 +686,8 @@ async function settleExitBlock(
     return true;
   };
   if (said === "final") return letGo();
-  const read = (at: "best" | "finalized") =>
-    bounded(
-      input.readKeyOnAssetHub(input.key.publicKeyHex, at),
-      input.tickTimeoutMs,
-      `key read on Asset Hub (${at})`,
-    );
-  if (exitRan(state, await read("finalized"))) return letGo();
-  if (exitRan(state, await read("best"))) {
+  if (exitRan(state, await keyOnAssetHub(input, "finalized"))) return letGo();
+  if (exitRan(state, await keyOnAssetHub(input, "best"))) {
     await watchExitFromBest(input, state);
     return false;
   }
