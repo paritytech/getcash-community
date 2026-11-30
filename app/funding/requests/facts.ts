@@ -11,12 +11,6 @@ import type {
   WorkerJobView,
 } from "./model";
 
-/** The latest of the times, or the largest of the counts, that are known; absent when none is. */
-export function latestOf(...values: (number | null | undefined)[]): number | undefined {
-  const known = values.filter((value): value is number => value != null);
-  return known.length === 0 ? undefined : Math.max(...known);
-}
-
 /** Stamps `fact` at `at`, unless the record observed it before. */
 function observedFirst(record: TopUpRecord, fact: ObservedFact, at: number): TopUpRecord {
   if (record.observedAt?.[fact] !== undefined) return record;
