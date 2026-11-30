@@ -6,6 +6,7 @@
 
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { deriveKeypairWithSecret } from "@getsome/ephemeral";
+import { DEFAULT_WITHDRAW_SLIPPAGE_PCT } from "@getsome/withdraw";
 
 const mocks = vi.hoisted(() => ({ stored: new Map<string, unknown>() }));
 
@@ -55,7 +56,7 @@ const handoff = (sale: Record<string, unknown>) => ({
   peopleParaId: 1004,
   assetHubParaId: 1000,
   poolAccount: "5Pool",
-  slippagePct: 5,
+  slippagePct: DEFAULT_WITHDRAW_SLIPPAGE_PCT,
   paymentExpiresAt: Date.now() + 3_600_000,
   ...sale,
 });
@@ -125,6 +126,16 @@ describe("the worker's intake of a withdrawal", () => {
         error: "invalid",
         reason: expect.stringMatching(/least its destination may receive/),
       });
+    }
+    expect(storedJobs()).toEqual({});
+  });
+
+  it("refuses a hand-off whose slippage is not a number above 0, or is more than the app's own, storing nothing", async () => {
+    const engine = await freshEngine();
+    for (const slippagePct of [undefined, 0, "1", DEFAULT_WITHDRAW_SLIPPAGE_PCT + 0.01]) {
+      expect(
+        await engine.startWithdraw(JSON.stringify({ ...handoff({ tier: "pool" }), slippagePct })),
+      ).toMatchObject({ error: "invalid", reason: expect.stringMatching(/slippagePct/) });
     }
     expect(storedJobs()).toEqual({});
   });

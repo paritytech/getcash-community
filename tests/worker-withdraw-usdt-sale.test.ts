@@ -155,7 +155,7 @@ const handoff = (overrides: Record<string, unknown> = {}) => ({
   peopleParaId: 1004,
   assetHubParaId: 1000,
   poolAccount: "5Pool",
-  slippagePct: 5,
+  slippagePct: 0.5,
   paymentExpiresAt: NOW + DAY,
   channel,
   meld: { baseUrl: "https://adapter.test", productId: "getcash.dev" },

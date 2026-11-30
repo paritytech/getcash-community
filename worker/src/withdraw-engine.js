@@ -15,6 +15,7 @@ import {
   ChannelExpiredError,
   ChannelMismatchError,
   CommitmentUnfundableError,
+  DEFAULT_WITHDRAW_SLIPPAGE_PCT,
   DEFAULT_WITHDRAW_SUBMIT_TIMEOUT_MS,
   DEFAULT_WITHDRAW_TICK_TIMEOUT_MS,
   exactPaymentFloor,
@@ -51,6 +52,7 @@ import {
   connectChain,
   createJobStore,
   errorText,
+  isSlippagePct,
   keypairFor,
   signOptionsFor,
 } from "./shared.js";
@@ -193,7 +195,6 @@ function newRecord(input, nowMs) {
   const poolAccount = String(input.poolAccount ?? "");
   const peopleParaId = Number(input.peopleParaId);
   const assetHubParaId = Number(input.assetHubParaId);
-  const slippagePct = Number(input.slippagePct);
   const destination = input.destination;
   if (!sessionId) throw new Error("startWithdraw: sessionId is required");
   if (!label) throw new Error("startWithdraw: the entropy label is required");
@@ -244,7 +245,11 @@ function newRecord(input, nowMs) {
     throw new Error("startWithdraw: peopleParaId and assetHubParaId must be integers");
   }
   if (!poolAccount) throw new Error("startWithdraw: the pool account is required");
-  if (!(slippagePct > 0)) throw new Error("startWithdraw: slippagePct must be positive");
+  if (!isSlippagePct(input.slippagePct, DEFAULT_WITHDRAW_SLIPPAGE_PCT)) {
+    throw new Error(
+      `startWithdraw: slippagePct must be above 0 and at most ${DEFAULT_WITHDRAW_SLIPPAGE_PCT}`,
+    );
+  }
   // The sale is the surface's decision, taken at confirm; a hand-off without one, or with a psm
   // route missing its fee rate, is refused here rather than guessed at.
   if (typeof input.tier !== "string") throw new Error("startWithdraw: the sale tier is required");
@@ -279,7 +284,7 @@ function newRecord(input, nowMs) {
     peopleParaId,
     assetHubParaId,
     poolAccount,
-    slippagePct,
+    slippagePct: input.slippagePct,
     paymentExpiresAt: paymentExpiryOf(input),
     // Kept as handed over, so a surface that lost its record can rebuild the hand-off whole.
     ...(isChannel(input.channel) ? { channel: channelOf(input.channel) } : {}),

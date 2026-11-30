@@ -196,7 +196,7 @@ const handoff = (overrides: Record<string, unknown> = {}) => ({
   peopleParaId: 1004,
   assetHubParaId: 1000,
   poolAccount: "5Pool",
-  slippagePct: 5,
+  slippagePct: 0.5,
   paymentExpiresAt: NOW + DAY,
   channel,
   meld: { baseUrl: "https://adapter.test", productId: "getcash.dot", auth: "personhood" },
@@ -345,7 +345,7 @@ describe("the worker's side of a fiat sale", () => {
     expect(mocks.quoteDepositValue.mock.calls[0]![0]).toMatchObject({
       route: { tier: "pool" },
       deposit: 7_000_000_000n,
-      slippagePct: 5,
+      slippagePct: 0.5,
       peopleParaId: 1004,
     });
     expect(mocks.startFunding).toHaveBeenCalledTimes(1);
@@ -362,7 +362,7 @@ describe("the worker's side of a fiat sale", () => {
       tier: "pool",
       // Held to the bound the sale went out under, and claimed under ids the purse's payment to
       // the key never used.
-      quoteFloorPct: 5,
+      quoteFloorPct: 0.5,
       claimIdOffset: 1_000_000,
     });
     expect(storedJob().residue).toMatchObject({
@@ -667,7 +667,7 @@ describe("a sale that ends before its provider is paid", () => {
       settleAmount: "6540000",
       tier: "pool",
       // Held to the floor the sale itself went out under, the hand-off's.
-      quoteFloorPct: 5,
+      quoteFloorPct: 0.5,
       claimIdOffset: 1_000_000,
     });
     expect(storedJob().residue).toMatchObject({ whole: true, returning: true });
@@ -700,7 +700,7 @@ describe("a sale that ends before its provider is paid", () => {
     await engine.tickAllWithdraw();
     expect(storedJob()).toMatchObject({ phase: "failed", failure: "unfundable" });
     // Held to the hand-off's floor, as every way home is.
-    expect(mocks.startFunding.mock.calls[0]![0]).toMatchObject({ quoteFloorPct: 5 });
+    expect(mocks.startFunding.mock.calls[0]![0]).toMatchObject({ quoteFloorPct: 0.5 });
     expect(storedJob().residue).toMatchObject({ whole: true, returning: true });
   });
 
@@ -1648,7 +1648,7 @@ describe("a sale on the PSM tier, in USDT", () => {
       // The fixed-rate gate takes the deposit that was valued.
       settleAmount: "26800000",
       quotedDeposit: "27000000",
-      quoteFloorPct: 5,
+      quoteFloorPct: 0.5,
       claimIdOffset: 1_000_000,
     });
     expect(storedJob().residue).toEqual({
