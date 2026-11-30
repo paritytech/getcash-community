@@ -38,7 +38,6 @@
     "@polkadot-api/descriptors": "file:.papi/descriptors",
     "@polkadot-labs/hdkd-helpers": "^0.0.27",
     "@sentry/vue": "10.72.0",
-    "buffer": "^6.0.3",
     "class-variance-authority": "^0.7.1",
     "clsx": "^2.1.1",
     "jsqr": "1.4.0",
@@ -58,7 +57,6 @@
     "prettier": "^3.9.6",
     "tailwindcss": "^4.1.4",
     "typescript": "^5.6.3",
-    "vite-plugin-node-polyfills": "^0.28.0",
     "vitest": "^3.2.6",
     "vue": "^3.5.0",
     "vue-tsc": "^2.1.10"
