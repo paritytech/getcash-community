@@ -120,7 +120,8 @@ const action = computed(() => timeline.value.failure?.action ?? null);
 const closeLabel = computed(() =>
   action.value === "close" && props.record.route !== "crypto" ? "Start over" : "Close",
 );
-/** The pool is offered only where waiting cannot help: the PSM refused with room for the redeem. */
+/** The pool is offered from a hold alone: the PSM refused the redeem, or had no room for it for
+ *  as long as the worker waits. */
 const canSwitchToPool = computed(
   () => action.value === "try-again" && props.record.failure?.kind === "held",
 );

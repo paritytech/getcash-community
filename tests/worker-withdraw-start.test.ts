@@ -277,18 +277,19 @@ describe("the worker's clock on a withdrawal waiting for PSM room", () => {
     vi.useRealTimers();
   });
 
-  it("neither counts worked time nor times out a waiting job, where the same job on the clock times out", async () => {
+  it("neither counts worked time nor times out a waiting job, nor holds it past the wait's bound on a tick that read nothing, where the same job on the clock times out", async () => {
     // No chain is reachable here: the tick's read fails and is contained as a transient, and the
     // worked time is counted before it and judged after it, as on every pass.
+    const waitingSince = NOW - RUN_TIMEOUT_MS - 1;
     mocks.stored.set(WITHDRAW_KEY, {
-      waiting: convertingJob("waiting", NOW - 30_000),
+      waiting: { ...convertingJob("waiting", waitingSince), phase: "redeem" },
       clocked: convertingJob("clocked", null),
     });
     const engine = await freshEngine();
     await engine.tickAllWithdraw();
     expect(storedJobs()["waiting"]).toMatchObject({
-      phase: "convert",
-      state: { workedMs: RUN_TIMEOUT_MS, waitingSince: NOW - 30_000 },
+      phase: "redeem",
+      state: { workedMs: RUN_TIMEOUT_MS, waitingSince },
     });
     expect(storedJobs()["waiting"]!.failure).toBeUndefined();
     expect(storedJobs()["clocked"]).toMatchObject({

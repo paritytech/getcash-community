@@ -78,7 +78,8 @@ const RECORD_V = 1;
 /** Storage key for the job map, keyed by session id. */
 const WITHDRAW_KEY = "getsome.withdraw.jobs";
 
-/** Worker time the conversion may take once the CASH is seen. */
+/** Worker time the conversion may take once the CASH is seen, and how long, by the wall clock, a
+ *  direct withdrawal waits for the PSM's room. */
 const RUN_TIMEOUT_MS = 900_000;
 /** A gap between ticks longer than this means the worker was not running in between. */
 const MAX_TICK_GAP_MS = 30_000;
@@ -445,8 +446,8 @@ export async function startWithdraw(params) {
  * the key's Asset Hub account through the pool swap instead, for the same stable. The job keeps
  * its sale, since the CASH has left People under it; only the exit changes, and with it the least
  * the destination may receive: the switch carries the one the user confirmed for the pool, which
- * takes the place of the redeem's. Admitted from a hold alone, the one failure waiting cannot
- * clear, and re-armed as a re-sent hand-off would re-arm it.
+ * takes the place of the redeem's. Admitted from a hold alone, where the PSM refused the redeem
+ * or had no room for it for too long, and re-armed as a re-sent hand-off would re-arm it.
  */
 export async function switchWithdrawToPool(params) {
   const input = readParams(params);
@@ -598,8 +599,8 @@ export async function withdrawStatus(params) {
 const onTheClock = (record) =>
   !record.done &&
   record.state.fundsSeenAt !== null &&
-  // A PSM with no room for the redeem is waited for without bound: room comes back with every
-  // mint, on the chain's time.
+  // A PSM with no room for the redeem is waited for off the clock: room comes back with every
+  // mint, on the chain's time. The wait has its own bound (`waitedOut`).
   record.state.waitingSince == null &&
   // A sale stops the clock once its PAS has landed: paying its provider is held to the sale's own
   // deadline and to the payment's mortality, not to worker time.
@@ -614,14 +615,32 @@ function accountWorkedTime(record, nowMs) {
   record.state.workedMs = (record.state.workedMs ?? 0) + gap;
 }
 
+/** A direct withdrawal has waited for the PSM's room for as long as a run may take: the tick
+ *  just done left its CASH on the key with no exit out for it. A sale's wait ends with its own
+ *  deadline (`saleOverdue`). */
+const waitedOut = (record, nowMs) =>
+  record.rail === "direct" &&
+  idleAtRedeem(record) &&
+  record.state.waitingSince != null &&
+  nowMs - record.state.waitingSince > RUN_TIMEOUT_MS;
+
 /**
- * Fails a job over the run bound, or past the payment window when this tick read the chain and
- * no CASH has come. Called after the tick.
+ * Fails a job over the run bound, and, when this tick read the chain, holds one that waited out
+ * the PSM's room or fails one past the payment window with no CASH come. Called after the tick.
  */
 function judgeBounds(record, nowMs, read) {
   if (record.phase === "failed") return;
   if (onTheClock(record) && (record.state.workedMs ?? 0) > RUN_TIMEOUT_MS) {
     fail(record, "timeout", `conversion exceeded ${RUN_TIMEOUT_MS}ms of worker time`);
+    return;
+  }
+  // Held on this tick's reading alone: a job back from a long pause redeems if there is room now.
+  if (read && waitedOut(record, nowMs)) {
+    fail(
+      record,
+      "held",
+      `withdrawal held: the PSM had no room for the redeem for ${RUN_TIMEOUT_MS}ms`,
+    );
     return;
   }
   const armedAt = record.armedAt ?? record.createdAt;

@@ -43,9 +43,10 @@
 // pass on the fourth try; and, on the PSM tier, the PSM refusing the redeem three times for a
 // reason waiting cannot clear, or once for one no retry can. A PSM short of room is not terminal
 // while the pair still mints: the run waits on Asset Hub, spending nothing, until a mint makes
-// room. Terminal too is CASH that can no longer land the least the withdrawal is held to: it is
-// refused before the swap, the XCM or the exit that would spend it is sent. And so is a sale that
-// missed its floor on Asset Hub, once the finalized head there shows its funds back on the key.
+// room or the driver ends the wait. Terminal too is CASH that can no longer land the least the
+// withdrawal is held to: it is refused before the swap, the XCM or the exit that would spend it is
+// sent. And so is a sale that missed its floor on Asset Hub, once the finalized head there shows
+// its funds back on the key.
 
 import type { PolkadotSigner } from "polkadot-api";
 import {
@@ -210,7 +211,7 @@ export interface WithdrawTickState {
    *  transport error or another rejection does not count. */
   psmRefusals: number;
   /** Since when the PSM has had no room for the redeem (ms); null while it fits. The driver keeps
-   *  a waiting run off its clock. */
+   *  a waiting run off its clock, and bounds the wait from here. */
   waitingSince: number | null;
   /** Where the PSM tier's CASH leaves the key on Asset Hub: the PSM, or the pool once the user
    *  chose it from a hold. */
@@ -830,8 +831,11 @@ async function exitFromAssetHub(
     "redeem floors read",
   );
 
+  // A redeem the chain refuses for capacity after this tick read room for it is the same wait:
+  // it keeps its start.
+  const waitingSince = state.waitingSince;
   const waiting = (): WithdrawTickOutcome => {
-    state.waitingSince ??= input.now();
+    state.waitingSince = waitingSince ?? input.now();
     return { step: "redeem", balances, submitted: false, waiting: true };
   };
   const call: TickCall = state.exit === "psm" ? "redeem" : "pool-exit";
@@ -874,10 +878,10 @@ async function exitFromAssetHub(
   if (state.exit === "psm") {
     const sized = sizeRedeem(onKey.cash, feeCash, route, floors);
     // The PSM redeems only against the pair's debt. Short of the net, the run waits where it is,
-    // with nothing spent and without bound, since room comes back with every mint; but only
-    // while the pair still mints. The route admits a redeem with minting stopped, and then no
-    // mint will ever make room, so the shortfall is refused as the pair's pause is: counted,
-    // and held at MAX_PSM_REFUSALS, the run back on the driver's clock.
+    // with nothing spent and for as long as the driver lets it, since room comes back with every
+    // mint; but only while the pair still mints. The route admits a redeem with minting stopped,
+    // and then no mint will ever make room, so the shortfall is refused as the pair's pause is:
+    // counted, and held at MAX_PSM_REFUSALS, the run back on the driver's clock.
     const capacity = await bounded(
       readRedeemCapacity(assetHubApi, route.external),
       input.tickTimeoutMs,

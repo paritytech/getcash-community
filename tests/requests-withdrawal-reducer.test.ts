@@ -438,6 +438,20 @@ describe("withdrawal: the worker", () => {
     expect(held.failure).toMatchObject({ kind: "held", step: "convert" });
   });
 
+  it("says the withdrawal is waiting while the worker waits for the PSM's room, and no longer", () => {
+    const seen = at(1);
+    const waiting = run(
+      prompted(),
+      worker(at(3), job({ phase: "redeem", fundsSeenAt: seen, waitingSince: at(2) })),
+    );
+    expect(withdrawalTimeline(waiting, { now: at(4) }).message).toEqual({
+      text: "Waiting for room to redeem your CASH. It will continue automatically.",
+      delay: true,
+    });
+    const redeeming = run(waiting, worker(at(5), job({ phase: "redeem", fundsSeenAt: seen })));
+    expect(withdrawalTimeline(redeeming, { now: at(5) }).message?.delay).toBe(false);
+  });
+
   it("ends a sale for good when the PSM would not redeem: one order, and the key goes home", () => {
     const seen = at(1);
     const sale = record({

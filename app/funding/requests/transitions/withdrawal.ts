@@ -232,6 +232,7 @@ function workerWitness(job: WithdrawJobView, at: number): Witnesses["worker"] {
     ...(job.lastError === undefined ? {} : { lastError: job.lastError }),
     ...(job.txs === undefined ? {} : { txs: job.txs }),
     ...(job.received == null ? {} : { received: job.received }),
+    ...(job.waitingSince == null ? {} : { waitingSince: job.waitingSince }),
   };
 }
 
@@ -289,8 +290,9 @@ function applyWorker(
           recoverable: true,
         });
       case "held":
-        // The PSM refused the redeem three times for a reason waiting cannot clear. The CASH is
-        // still on the key; a retry re-arms the worker's count.
+        // The PSM refused the redeem three times for a reason waiting cannot clear, or had no
+        // room for it for as long as the worker waits. The CASH is still on the key; a retry
+        // re-arms the worker's count and its wait.
         if (rank < 1) return next;
         return failed(next, at, {
           kind: "held",

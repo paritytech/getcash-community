@@ -522,7 +522,8 @@ export type WithdrawalFailureKind =
   | "payment-failed"
   | "rejected"
   | "timeout"
-  /** The PSM refused the redeem three times with room for it; the CASH is still on the key. */
+  /** The PSM refused the redeem three times with room for it, or had no room for it for as long
+   *  as the worker waits; the CASH is still on the key. */
   | "held"
   | "expired"
   | "unknown"
@@ -704,7 +705,7 @@ export interface WithdrawJobView {
   fundsSeenAt: number | null;
   lastTickAt: number | null;
   /** Since when the PSM has had no room for the redeem; the worker waits, off its clock, and
-   *  the journey shows the ordinary status. Diagnostics only. */
+   *  the journey says so. */
   waitingSince?: number | null;
   /** PSM refusals of the redeem with room for it, towards the hold. */
   psmRefusals?: number;
@@ -808,6 +809,9 @@ export interface WithdrawalRecord {
           /** What the destination received, as the worker reported it
            *  (`WithdrawJobView.received`). */
           received?: string;
+          /** Since when the worker has waited for the PSM's room
+           *  (`WithdrawJobView.waitingSince`). */
+          waitingSince?: number;
         }
       | { known: false; at: number };
     host?: { status: HostPaymentStatus; at: number };

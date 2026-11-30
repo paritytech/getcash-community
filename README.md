@@ -100,12 +100,14 @@ PAS that travelled sold for CASH, and the key signs one more transaction there, 
 `Utility.batch_all` of `Psm.redeem` and `Assets.transfer_all` of the USDT to the destination, or
 the redeem alone for a provider, its fee paid in CASH. `batch_all` reverts whole on a refusal, and
 the dry run before it names the PSM's own error. When the PSM has no room for the redeem the
-worker waits on Asset Hub, spending nothing, off its run clock and without bound, and the journey
-shows its ordinary status; room comes back with every mint. A refusal that waiting cannot clear,
-the pair paused three times over, or once the fee moved past the quoted rate or an amount the
-pallet will not take, holds the withdrawal with the CASH safe on the key. The journey then offers
-"Try again", which starts the count over, and "Sell on the pool", one swap from CASH through PAS
-to USDT paid to the same destination; the worker never takes the pool by itself.
+worker waits on Asset Hub, spending nothing, off its run clock, and the journey says it is
+waiting; room comes back with every mint. A sale's wait ends with its order's deadline; a
+withdrawal to an address that has waited fifteen minutes is held. A refusal that waiting cannot
+clear, the pair paused three times over, or once the fee moved past the quoted rate or an amount
+the pallet will not take, holds the withdrawal too, with the CASH safe on the key. The journey then
+offers "Try again", which starts the count and the wait over, and "Sell on the pool", one swap
+from CASH through PAS to USDT paid to the same destination; the worker never takes the pool by
+itself.
 Arrival is a balance read at the head, like every other read in the engine: the destination's
 balance in the landing token is read just before the XCM leaves, and the run is done once it has
 grown by what the Asset Hub dry run said would land. On the PSM tier the exit, the redeem or the

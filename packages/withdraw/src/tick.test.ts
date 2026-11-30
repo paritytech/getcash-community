@@ -910,20 +910,20 @@ describe("withdrawTickOnce", () => {
     expect(run.steps).toEqual(["redeem", "done"]);
   });
 
-  it("waits, counting nothing, when the dry run finds the room gone meanwhile", async () => {
+  it("waits, counting nothing, when the dry run finds the room gone meanwhile, the wait keeping its start", async () => {
     const world = scriptedWorld({ refuseRedeem: "InsufficientReserve" });
     const state = freshWithdrawTickState();
     await drive(world, 2, state, PSM_SALE);
     world.state.psmDebt = sizedExit(world).net;
-    const run = await drive(world, 1, state, PSM_SALE);
-    expect(run.outcomes[0]).toMatchObject({ step: "redeem", submitted: false, waiting: true });
+    const run = await drive(world, 2, state, PSM_SALE);
+    expect(run.outcomes[1]).toMatchObject({ step: "redeem", submitted: false, waiting: true });
     expect(state).toMatchObject({
       waitingSince: 2_000,
       psmRefusals: 0,
       redeemSubmitted: false,
       destinationBefore: null,
     });
-    expect(world.state.exitDryRuns).toBe(1);
+    expect(world.state.exitDryRuns).toBe(2);
     expect(world.state.submits.map((s) => s.call)).toEqual(["swap", "execute"]);
   });
 

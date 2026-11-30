@@ -47,6 +47,12 @@ export function workerStuck(record: WithdrawalRecord): boolean {
   );
 }
 
+/** The worker is at the redeem and the PSM has no room for it: it waits there for a mint. */
+export function waitingForRoom(record: WithdrawalRecord): boolean {
+  const worker = record.witnesses.worker;
+  return worker?.known === true && worker.phase === "redeem" && worker.waitingSince !== undefined;
+}
+
 /** The conversion's parts, swap then convert, each complete once the worker is past it and the
  *  current one timed from when the worker reached it. */
 function conversionParts(record: WithdrawalRecord, expectedMs: number): PhaseInput["parts"] {
@@ -94,7 +100,9 @@ export function withdrawalPhase(record: WithdrawalRecord, index: number): PhaseI
   const expectedMs = nominalMs(record.rail.provider, index);
   const stuck = workerStuck(record);
   if (index === 0) return { parts: conversionParts(record, expectedMs), delayed: stuck };
-  if (index === 1) return { parts: arrivalParts(record, expectedMs), delayed: stuck };
+  if (index === 1) {
+    return { parts: arrivalParts(record, expectedMs), delayed: stuck || waitingForRoom(record) };
+  }
   // The hand-off is timed from the rail leg's start; the later phases from the milestone that
   // opened them, which the facts stamp.
   const { status } = record;

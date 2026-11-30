@@ -2,8 +2,8 @@
 // the tick and the records are real. What this pins is the glue the tick's own tests cannot see:
 // the exit is signed at the key's Asset Hub nonce with Asset Hub's anchor, not People's, the
 // exit's state, nonce and anchor included, is persisted and read back, the user's switch makes
-// the same step sell on the pool, and an exit that cannot land the least the withdrawal is held
-// to is not signed.
+// the same step sell on the pool, an exit that cannot land the least the withdrawal is held to is
+// not signed, and a direct withdrawal's wait for the PSM's room ends in the hold.
 
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { AccountId } from "polkadot-api";
@@ -70,6 +70,7 @@ vi.mock("../worker/src/shared.js", async (importOriginal) => {
     query: {
       Psm: {
         PsmDebt: { getValue: async () => mocks.psmDebt },
+        ExternalAssets: { getValue: async () => ({ status: { type: "AllEnabled" } }) },
         Psm: { getValue: async () => ({ min_swap_amount: 1_000_000n }) },
       },
       System: {
@@ -144,6 +145,8 @@ const WITHDRAW_KEY = "getsome.withdraw.jobs";
 const hash32 = (fill: number) => `0x${fill.toString(16).padStart(2, "0").repeat(32)}`;
 const NOW = Date.UTC(2026, 9, 7, 12, 0, 0);
 const DAY = 86_400_000;
+/** The engine's bound on a direct withdrawal's wait for the PSM's room. */
+const RUN_TIMEOUT_MS = 900_000;
 const KEY_HEX = hash32(0x07);
 const LANDING_HEX = hash32(0xaa);
 const LANDING_SS58 = AccountId().dec(LANDING_HEX);
@@ -358,6 +361,31 @@ describe("the worker's redeem step", () => {
       phase: "redeem",
       state: { arrived: false, redeemSubmitted: true, redeemNonce: 0 },
     });
+  });
+
+  it("holds a direct withdrawal that has waited for the PSM's room for the run bound, and leaves a sale's wait to its own deadline", async () => {
+    mocks.psmDebt = 0n;
+    const waitingSince = NOW - RUN_TIMEOUT_MS;
+    const waiting = (): StoredJob => {
+      const job = convertingJob();
+      return { ...job, state: { ...job.state, waitingSince } };
+    };
+    const engine = await engineWith(waiting());
+    await engine.tickAllWithdraw();
+    expect(storedJob()).toMatchObject({ phase: "redeem", state: { waitingSince } });
+    vi.setSystemTime(NOW + 1);
+    await engine.tickAllWithdraw();
+    expect(storedJob()).toMatchObject({ phase: "failed", failure: "held" });
+
+    const sale = await engineWith({
+      ...waiting(),
+      rail: "meld",
+      channel: { expiresAt: NOW + DAY },
+    });
+    await sale.tickAllWithdraw();
+    expect(storedJob()).toMatchObject({ phase: "redeem", state: { waitingSince } });
+    expect(storedJob().failure).toBeUndefined();
+    expect(mocks.submits).toEqual([]);
   });
 
   it("sells the CASH on the pool from the same step once the user chose it", async () => {
