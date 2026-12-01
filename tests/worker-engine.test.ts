@@ -3,7 +3,13 @@
 
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { deriveKeypair, deriveKeypairWithSecret, toSchnorrkelSecret } from "@getsome/ephemeral";
-import { FundingHeldError, FundingShortfallError } from "@getsome/funding";
+import {
+  DEFAULT_SLIPPAGE_PCT,
+  DIRECT_SLIPPAGE_PCT,
+  FundingHeldError,
+  FundingShortfallError,
+} from "@getsome/funding";
+import { DEFAULT_WITHDRAW_SLIPPAGE_PCT } from "@getsome/withdraw";
 import { PaymentTopUpErr, PaymentTopUpStatusErr } from "@novasamatech/host-api";
 import { topUpIdFor } from "../worker/src/topup-id.js";
 
@@ -82,6 +88,7 @@ vi.mock("@getsome/funding", async (importOriginal) => ({
 }));
 
 vi.mock("@getsome/people", () => ({
+  CASH_LOCATION: { fake: "cash" },
   CASH_SETTLEMENT: { kind: "foreign", id: "cash" },
   createPeopleChainPort: () => ({ settlementBalance: mocks.settlementBalance }),
 }));
@@ -268,6 +275,22 @@ describe("worker funding engine", () => {
       JSON.stringify({ ...HANDOFF, sessionId: "s-3", settleAmount: "1234567" }),
     );
     expect(sixDecimals).toMatchObject({ sessionId: "s-3", phase: "starting" });
+  });
+
+  it("takes the default slippage for a hand-off without one, and refuses one above what the page sizes a deposit with", async () => {
+    armSeams();
+    const engine = await freshEngine();
+    await engine.startFunding(JSON.stringify(HANDOFF));
+    expect(storedJob().slippagePct).toBe(DEFAULT_SLIPPAGE_PCT);
+    const most = Math.max(DEFAULT_SLIPPAGE_PCT, DIRECT_SLIPPAGE_PCT);
+    await engine.startFunding(JSON.stringify({ ...HANDOFF, sessionId: "s-2", slippagePct: most }));
+    expect(storedJob("s-2").slippagePct).toBe(most);
+    const refused = await engine.startFunding(
+      JSON.stringify({ ...HANDOFF, sessionId: "s-3", slippagePct: most + 0.01 }),
+    );
+    expect(refused).toMatchObject({ error: "invalid" });
+    expect(refused.reason).toContain("slippagePct");
+    expect(storedJob("s-3")).toBeUndefined();
   });
 
   it("converts through the recorded route, never a fresh decision, and reads a record without one as pool", async () => {
@@ -2092,29 +2115,32 @@ describe("worker funding engine", () => {
     armSeams();
     const engine = await freshEngine();
     const OFFSET = 1_000_000;
-    // Refused up front: an offset the id's counter cannot hold, and a floor that is not a share.
+    // Refused up front: an offset the id's counter cannot hold, and a floor further under the
+    // quote than a withdrawal's own slippage.
     for (const bad of [{ claimIdOffset: -1 }, { claimIdOffset: 2.5 }, { claimIdOffset: 2 ** 32 }]) {
       const refused = await engine.startFunding(JSON.stringify({ ...HANDOFF, ...bad }));
       expect(refused).toMatchObject({ error: "invalid" });
       expect(refused.reason).toContain("claimIdOffset");
     }
-    const noShare = await engine.startFunding(JSON.stringify({ ...HANDOFF, quoteFloorPct: 100 }));
-    expect(noShare.reason).toContain("quoteFloorPct");
+    const tooLow = await engine.startFunding(
+      JSON.stringify({ ...HANDOFF, quoteFloorPct: DEFAULT_WITHDRAW_SLIPPAGE_PCT + 0.01 }),
+    );
+    expect(tooLow.reason).toContain("quoteFloorPct");
 
     await engine.startFunding(
       JSON.stringify({
         ...HANDOFF,
         settleAmount: "10000",
         claimIdOffset: OFFSET,
-        quoteFloorPct: 2.5,
+        quoteFloorPct: 0.5,
       }),
     );
-    expect(storedJob()).toMatchObject({ claimIdOffset: OFFSET, quoteFloorPct: 2.5 });
+    expect(storedJob()).toMatchObject({ claimIdOffset: OFFSET, quoteFloorPct: 0.5 });
     mocks.tickOnce.mockResolvedValueOnce(outcome("done"));
     mocks.settlementBalance.mockResolvedValueOnce(SETTLE);
     mocks.registerTopUp.mockResolvedValue(undefined);
     await engine.tickAllFunding();
-    expect(mocks.tickOnce.mock.calls[0]![0]).toMatchObject({ quoteFloorPct: 2.5 });
+    expect(mocks.tickOnce.mock.calls[0]![0]).toMatchObject({ quoteFloorPct: 0.5 });
     // Never the key's own public key, which its first payment was registered under.
     const firstId = topUpIdFor(BURNER.publicKey, OFFSET);
     expect(firstId).not.toEqual(BURNER.publicKey);

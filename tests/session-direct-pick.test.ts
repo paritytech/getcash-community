@@ -153,8 +153,6 @@ describe("a hosted Polkadot pick", () => {
       rail: { provider: "manual" },
       deposit: { amount: ASKED.toString(), formatted: "5.87" },
     });
-    // A direct deposit has no refund leg.
-    expect(session.refundAddress).toBeNull();
   });
 
   it("fails the quote its world refuses, and lets the world go", async () => {

@@ -1,8 +1,8 @@
 // core's ChainPort over the People chain, where pallet-coinage and the CASH underlying live.
-// Handoff mode only: balances and the standalone cancel sweep. submit() throws.
+// Handoff mode only: balances. submit() throws.
 
 import { paseo_people_next } from "@polkadot-api/descriptors";
-import type { PolkadotClient, PolkadotSigner, TypedApi } from "polkadot-api";
+import type { PolkadotClient, TypedApi } from "polkadot-api";
 import type {
   ActionCall,
   ChainPort,
@@ -115,36 +115,6 @@ export function createPeopleChainPort(opts: PeopleChainPortOptions): PeopleChain
       throw new Error(
         "the People port cannot submit spend batches: no Revive on this chain (handoff mode never submits)",
       );
-    },
-
-    /**
-     * Standalone cancel drain: transfer_all on both branches, computed at execution time. Best
-     * effort; the caller ignores the result and catches throws.
-     */
-    async sweep(
-      dest: string,
-      signer: EphemeralSigner,
-      settlement: SettlementAsset,
-    ): Promise<SubmitOutcome> {
-      const polkadotSigner = signer.signer as PolkadotSigner;
-      const tx =
-        settlement.kind === "native"
-          ? api.tx.Balances.transfer_all({
-              dest: { type: "Id", value: dest },
-              keep_alive: false,
-            })
-          : api.tx.Assets.transfer_all({
-              id: locationOf(settlement),
-              dest: { type: "Id", value: dest },
-              keep_alive: false,
-            });
-      // The VerifyMultiSignature extension is passed explicitly as Disabled.
-      const res = await tx.signAndSubmit(polkadotSigner, {
-        customSignedExtensions: {
-          VerifyMultiSignature: { value: { type: "Disabled", value: undefined } },
-        },
-      });
-      return { ok: res.ok, txRef: res.txHash };
     },
 
     api,

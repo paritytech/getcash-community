@@ -15,12 +15,12 @@ import {
   ChannelExpiredError,
   ChannelMismatchError,
   CommitmentUnfundableError,
+  DEFAULT_WITHDRAW_SLIPPAGE_PCT,
   DEFAULT_WITHDRAW_SUBMIT_TIMEOUT_MS,
   DEFAULT_WITHDRAW_TICK_TIMEOUT_MS,
   exactPaymentFloor,
   freshExactPayState,
   freshRailLegState,
-  freshSweepState,
   freshWithdrawTickState,
   PaymentUnresolvedError,
   RailFailedError,
@@ -28,7 +28,6 @@ import {
   readAssetHubAccount,
   readDestinationBalance,
   readKeyOnPeople,
-  readUnswept,
   RedeemTooSmallError,
   residueReturnFloor,
   withdrawTickOnce,
@@ -42,7 +41,6 @@ import {
   exactPaymentOut,
   PAY_TIMEOUT_MS,
   paymentOutcome,
-  payRail,
   payRailExact,
   railFor,
 } from "./providers.js";
@@ -54,6 +52,7 @@ import {
   connectChain,
   createJobStore,
   errorText,
+  isSlippagePct,
   keypairFor,
   signOptionsFor,
 } from "./shared.js";
@@ -81,7 +80,8 @@ const RECORD_V = 1;
 /** Storage key for the job map, keyed by session id. */
 const WITHDRAW_KEY = "getsome.withdraw.jobs";
 
-/** Worker time the conversion may take once the CASH is seen. */
+/** Worker time the conversion may take once the CASH is seen, and how long, by the wall clock, a
+ *  direct withdrawal waits for the PSM's room. */
 const RUN_TIMEOUT_MS = 900_000;
 /** A gap between ticks longer than this means the worker was not running in between. */
 const MAX_TICK_GAP_MS = 30_000;
@@ -100,6 +100,12 @@ const RESIDUE_CLAIM_ID_OFFSET = 1_000_000;
  *  revive them; a payment that cannot be confirmed, or CASH too small for any exit to take, waits
  *  for a person. Any other failure ends the sale, and the key goes home whole. */
 const KEPT_ON_FAILURE = new Set(["expired", "cancelled", "unresolved", "too-small"]);
+/** Whether a job's failure ends it with its key going home whole. A sale has one order, so every
+ *  failure but the kept ones ends it. A direct withdrawal's other failures wait for its user, who
+ *  may send it again or move it to the pool; only one that can no longer land its hand-off's
+ *  minimum is over. */
+const endsWhole = (record) =>
+  record.rail === "meld" ? !KEPT_ON_FAILURE.has(record.failure) : record.failure === "unfundable";
 /** How long a submit whose answer was lost may still land: past its mortality, with room. Until
  *  then a sale is not called unfundable, since the CASH it would send home may be on its way. */
 const SUBMIT_SETTLE_MS = 600_000;
@@ -119,6 +125,11 @@ const saveJobs = () => store.save();
  *   keyAddress, keyPublicKeyHex,             // the key the surface showed and the purse pays
  *   amount, destination, landingHex, rail,   // what the surface asked for; kept for its records
  *   tier, external?, feeRate?,               // the sale on Asset Hub the surface froze
+ *   minLanding?,                             // direct only: the least the destination may
+ *                                            // receive, base units of the landing asset, as a
+ *                                            // decimal string
+ *   poolMinLanding?,                         // the same for the pool exit, as the user's last
+ *                                            // switch to the pool carried it
  *   channel?,                                // the provider's channel the page opened; for Meld
  *                                            // its `amount` is exactly what the key pays, PAS
  *                                            // or, for a sale of USDT, USDT
@@ -132,13 +143,13 @@ const saveJobs = () => store.save();
  *   landed,                                  // the message leg is done: the funds are on Asset Hub
  *   done, createdAt, armedAt, lastTickAt, lastError?,
  *   state: { attempts, rejections, submitted, xcmSigned?, xcmBlock?, xcmHash?, arrived?,
- *            received?, destinationBefore, expectedLanding, arrivalFloor, fundsSeenAt, psmRefusals,
- *            waitingSince, exit?, redeemSubmitted?, redeemNonce?, redeemAnchor?, redeemCashIn?,
- *            redeemBlock?, redeemHash?, workedMs },
- *                                            // the three amounts as decimal strings or null;
+ *            received?, destinationBefore, expectedLanding, arrivalFloor, nativeFloor,
+ *            fundsSeenAt, psmRefusals, waitingSince, exit?, redeemSubmitted?, redeemNonce?,
+ *            redeemAnchor?, redeemCashIn?, redeemBlock?, redeemHash?, workedMs },
+ *                                            // the four amounts as decimal strings or null;
  *                                            // exit: where the PSM tier's CASH leaves the key
- *                                            // on Asset Hub, "psm" unless the user chose the
- *                                            // pool from a hold; redeemSubmitted: that exit's
+ *                                            // on Asset Hub, "psm" unless the user's switch
+ *                                            // to the pool stands; redeemSubmitted: that exit's
  *                                            // transaction went out; redeemNonce, redeemAnchor:
  *                                            // the key's Asset Hub nonce it is signed at and the
  *                                            // block it is anchored at, null while none is out;
@@ -150,17 +161,18 @@ const saveJobs = () => store.save();
  *                                            // arrived: the landing was seen and those blocks
  *                                            // stand; received: what the destination got then,
  *                                            // as a decimal string
- *   leg: { handoff, paid, sweep, exact?, reading },  // the rail leg, for a provider rail;
- *                                            // exact: the Meld payment's nonce, in flight or
+ *   leg: { handoff, paid, exact, reading },  // the rail leg, for a sale;
+ *                                            // exact: the payment's nonce, in flight or
  *                                            // not, and the block its attempt is anchored at;
- *                                            // sweep.seen, exact.seen: the best block the
- *                                            // payment was seen in, until it is final; no
- *                                            // hash for an exact payment's lost answer
+ *                                            // exact.seen: the best block the payment was
+ *                                            // seen in, until it is final; no hash for a
+ *                                            // lost answer
  *   saleNotFound?, saleNotFoundSince?,       // Meld only: the adapter's 404s in a row, and since
  *   residue?: { amount?, returning, whole?, sessionId?, route?, terms?, rearms?, stuck? },
- *                                            // Meld only: what the sale left on the key once
- *                                            // the provider was paid, in the sale's token, and
- *                                            // its way home; whole: the sale ended unpaid and
+ *                                            // what a sale left on the key once the provider
+ *                                            // was paid, in the sale's token, and its way
+ *                                            // home; whole: the sale ended unpaid, or a direct
+ *                                            // withdrawal could not land its minimum, and
  *                                            // all of it goes home; route: the funding route
  *                                            // the way home takes, decided when it started;
  *                                            // terms: its funding job's target and the figures
@@ -184,7 +196,6 @@ function newRecord(input, nowMs) {
   const poolAccount = String(input.poolAccount ?? "");
   const peopleParaId = Number(input.peopleParaId);
   const assetHubParaId = Number(input.assetHubParaId);
-  const slippagePct = Number(input.slippagePct);
   const destination = input.destination;
   if (!sessionId) throw new Error("startWithdraw: sessionId is required");
   if (!label) throw new Error("startWithdraw: the entropy label is required");
@@ -194,7 +205,7 @@ function newRecord(input, nowMs) {
   if (!/^0x[0-9a-f]{64}$/i.test(landingHex)) {
     throw new Error("startWithdraw: the landing account must be a 32-byte hex");
   }
-  if (!/^\d+$/.test(String(input.amount ?? "")) || asBig(input.amount) <= 0n) {
+  if (!isPositiveInteger(input.amount)) {
     throw new Error("startWithdraw: amount must be a positive integer string");
   }
   if (
@@ -212,16 +223,15 @@ function newRecord(input, nowMs) {
   if (input.rail !== "direct" && !isChannel(input.channel)) {
     throw new Error("startWithdraw: a provider rail needs the channel the page opened");
   }
+  // A sale is held to the payment it promised its provider; a direct withdrawal has only the
+  // figure its user confirmed, so the hand-off must say the least of it the destination may get.
+  if (input.rail === "direct" && !isPositiveInteger(input.minLanding)) {
+    throw new Error(
+      "startWithdraw: a direct withdrawal needs the least its destination may receive, a positive integer string",
+    );
+  }
   if (input.rail === "meld" && channelOf(input.channel).amount === undefined) {
     throw new Error("startWithdraw: a Meld sale needs the exact amount its provider expects");
-  }
-  if (input.rail === "meld" && input.swap !== undefined) {
-    if (!isChannel(input.swap) || channelOf(input.swap).amount === undefined) {
-      throw new Error("startWithdraw: a swap sale needs its channel and the USDT it must land");
-    }
-    if (input.tier !== "psm" || input.external !== "USDT") {
-      throw new Error("startWithdraw: a swap sale redeems its CASH for USDT");
-    }
   }
   if (input.rail === "meld" && meldOf(input.meld) === null) {
     throw new Error("startWithdraw: a Meld sale needs the adapter it is read from");
@@ -236,14 +246,18 @@ function newRecord(input, nowMs) {
     throw new Error("startWithdraw: peopleParaId and assetHubParaId must be integers");
   }
   if (!poolAccount) throw new Error("startWithdraw: the pool account is required");
-  if (!(slippagePct > 0)) throw new Error("startWithdraw: slippagePct must be positive");
+  if (!isSlippagePct(input.slippagePct, DEFAULT_WITHDRAW_SLIPPAGE_PCT)) {
+    throw new Error(
+      `startWithdraw: slippagePct must be above 0 and at most ${DEFAULT_WITHDRAW_SLIPPAGE_PCT}`,
+    );
+  }
   // The sale is the surface's decision, taken at confirm; a hand-off without one, or with a psm
   // route missing its fee rate, is refused here rather than guessed at.
   if (typeof input.tier !== "string") throw new Error("startWithdraw: the sale tier is required");
   const sale = recordedRoute(input);
-  // A direct sale pays its provider in what its sale lands: PAS from the pool, or the USDT the PSM
-  // redeemed. A key landed with anything else would have nothing to pay with.
-  if (input.rail === "meld" && input.swap === undefined) {
+  // A sale pays its provider in what it lands: PAS from the pool, or the USDT the PSM redeemed. A
+  // key landed with anything else would have nothing to pay with.
+  if (input.rail === "meld") {
     const pas = sale.tier === "pool" && sale.external === undefined;
     const usdt = sale.tier === "psm" && sale.external === "USDT";
     if (!pas && !usdt) {
@@ -265,17 +279,17 @@ function newRecord(input, nowMs) {
     landingHex,
     rail: input.rail,
     ...sale,
+    ...(input.rail === "direct" ? { minLanding: String(input.minLanding) } : {}),
     assetHubGenesis,
     peopleGenesis,
     peopleParaId,
     assetHubParaId,
     poolAccount,
-    slippagePct,
+    slippagePct: input.slippagePct,
     paymentExpiresAt: paymentExpiryOf(input),
     // Kept as handed over, so a surface that lost its record can rebuild the hand-off whole.
     ...(isChannel(input.channel) ? { channel: channelOf(input.channel) } : {}),
     ...(input.rail === "meld" ? { meld: meldOf(input.meld) } : {}),
-    ...(swapOf(input) === null ? {} : { swap: channelOf(swapOf(input)) }),
     phase: "starting",
     landed: false,
     done: false,
@@ -288,8 +302,11 @@ function newRecord(input, nowMs) {
   };
 }
 
-/** The rails a hand-off may name; `direct` ends with the message, the rest add the rail leg. */
-const RAILS = ["direct", "chainflip", "meld"];
+/** The rails a hand-off may name; `direct` ends with the message, `meld` adds the rail leg. */
+const RAILS = ["direct", "meld"];
+
+/** A positive whole number of base units, as a hand-off carries an amount. */
+const isPositiveInteger = (value) => /^\d+$/.test(String(value ?? "")) && asBig(value) > 0n;
 
 /** A channel as the page hands it over: the provider's id and the Asset Hub account to pay. */
 const isChannel = (channel) =>
@@ -305,17 +322,13 @@ const isChannel = (channel) =>
 function channelOf(channel) {
   const openedAt = Number(channel.openedAt);
   const expiresAt = Number(channel.expiresAt);
-  const amount = /^\d+$/.test(String(channel.amount ?? "")) ? String(channel.amount) : undefined;
   return {
     id: channel.id,
     address: channel.address,
     openedAt: Number.isFinite(openedAt) && openedAt > 0 ? openedAt : 0,
     expiresAt: Number.isFinite(expiresAt) && expiresAt > 0 ? expiresAt : 0,
     expectedEgress: String(channel.expectedEgress ?? "0"),
-    ...(amount !== undefined && asBig(amount) > 0n ? { amount } : {}),
-    ...(Number.isFinite(channel.minPrice) && channel.minPrice > 0
-      ? { minPrice: channel.minPrice }
-      : {}),
+    ...(isPositiveInteger(channel.amount) ? { amount: String(channel.amount) } : {}),
   };
 }
 
@@ -333,25 +346,20 @@ function meldOf(meld) {
 }
 
 /** A fresh rail leg, seeded with the hand-off's channel when it carries one. The expiry rides
- *  along: the leg refuses to pay a channel the provider has closed. An exact payment starts at the
+ *  along: the leg refuses to pay a channel the provider has closed. A sale's payment starts at the
  *  key's first nonce on Asset Hub. */
 function legFor(input, nowMs) {
   const leg = freshRailLegState();
-  // A swap sale's key pays the Chainflip channel, which pays the provider's deposit address.
-  const pays = swapOf(input) ?? input.channel;
-  if (isChannel(pays)) {
-    const { id, address, openedAt, expiresAt } = channelOf(pays);
+  if (isChannel(input.channel)) {
+    const { id, address, openedAt, expiresAt } = channelOf(input.channel);
     leg.handoff = { id, address, openedAt: openedAt || nowMs, expiresAt };
   }
-  if (input.rail === "meld" && swapOf(input) === null) leg.exact = freshExactPayState();
+  if (input.rail === "meld") leg.exact = freshExactPayState();
   return leg;
 }
 
-/** A Meld sale's Chainflip channel, when it sells through an offramp lane; null otherwise. */
-const swapOf = (job) => (job.rail === "meld" && isChannel(job.swap) ? job.swap : null);
-
 /** Moves the deadline of a sale's unpaid channel out to the one `channel` carries for the same id,
- *  when that is later. A Chainflip channel's expiry is the provider's, and never moves. */
+ *  when that is later. */
 function extendDeadline(record, channel) {
   const handoff = record.leg?.handoff;
   if (record.rail !== "meld" || !isChannel(channel) || handoff == null) return;
@@ -412,30 +420,12 @@ export async function startWithdraw(params) {
     if (shown && shown !== existing.keyAddress) {
       return { error: "invalid", reason: mismatchReason(existing.keyAddress, shown) };
     }
-    // A swap sale that failed before any CASH reached its key is revived by a re-sent hand-off
-    // with a fresh Chainflip channel, even when its key would go home whole: nothing has moved
-    // that the new channel could cross. A payment that could not be confirmed still waits for a
-    // person.
-    const freshSwap = freshSwapFor(existing, input);
-    const held = freshSwap === null ? unrevivable(existing) : existing.failure === "unresolved";
-    if (existing.phase === "failed" && !held) rearm(existing, Date.now());
-    if (freshSwap !== null) {
-      existing.swap = freshSwap;
-      existing.leg = legFor(input, Date.now());
-    }
+    // A payment that could not be confirmed still waits for a person, and a sale whose key goes
+    // home whole never pays its provider again.
+    if (existing.phase === "failed" && !unrevivable(existing)) rearm(existing, Date.now());
     // A re-sent hand-off carries the surface's current payment window: a retried payment gets a
     // fresh one, and the job must not expire on the old clock while the surface waits on the new.
     existing.paymentExpiresAt = paymentExpiryOf(input) ?? existing.paymentExpiresAt;
-    // A fresh channel, after a swap that refunded, starts the rail leg over: unpaid, unread. Not
-    // for a sale, which has one order and whose leg holds the payment's nonce.
-    if (
-      existing.rail !== "meld" &&
-      isChannel(input.channel) &&
-      input.channel.id !== existing.leg?.handoff?.id
-    ) {
-      existing.channel = channelOf(input.channel);
-      existing.leg = legFor(input, Date.now());
-    }
     // The same channel with a later deadline: a sale's purse asked again gives the key its time to
     // pay the provider again. Only while the provider is unpaid, and never shortened.
     extendDeadline(existing, input.channel);
@@ -457,26 +447,14 @@ export async function startWithdraw(params) {
   return describeWithdraw(record);
 }
 
-/** The Chainflip channel a re-sent hand-off brings for a swap sale, when it is a new one and the
- *  old one was never paid nor could have been: no sweep tried, no CASH seen, nothing gone home.
- *  Null otherwise, so a channel that may hold the key's USDT is never left behind. */
-function freshSwapFor(existing, input) {
-  if (swapOf(existing) === null || swapOf(input) === null) return null;
-  const swap = channelOf(input.swap);
-  if (swap.amount === undefined || swap.id === existing.leg?.handoff?.id) return null;
-  const untouched =
-    existing.leg?.paid !== true &&
-    (existing.leg?.sweep?.attempts ?? 0) === 0 &&
-    existing.state?.fundsSeenAt == null &&
-    existing.residue === undefined;
-  return untouched ? swap : null;
-}
-
 /**
  * The user's switch of a held withdrawal to the pool: the CASH the PSM would not redeem leaves
  * the key's Asset Hub account through the pool swap instead, for the same stable. The job keeps
- * its sale, since the CASH has left People under it; only the exit changes. Admitted from a hold
- * alone, the one failure waiting cannot clear, and re-armed as a re-sent hand-off would re-arm it.
+ * its sale, since the CASH has left People under it; only the exit changes, and the pool is held
+ * to a minimum of its own, the one the user confirmed for it, kept beside the redeem's. A pool
+ * that cannot land it sells nothing: the tick gives the exit back to the PSM and the job is held
+ * again. Admitted from a hold alone, where the PSM refused the redeem or had no room for it for
+ * too long, and re-armed as a re-sent hand-off would re-arm it.
  */
 export async function switchWithdrawToPool(params) {
   const input = readParams(params);
@@ -494,6 +472,13 @@ export async function switchWithdrawToPool(params) {
   if (record.rail === "meld") {
     return { error: "invalid", reason: "a sale cannot move to the pool" };
   }
+  if (!isPositiveInteger(input.minLanding)) {
+    return {
+      error: "invalid",
+      reason: "the switch to the pool needs the least the destination may receive from it",
+    };
+  }
+  record.poolMinLanding = String(input.minLanding);
   record.state.exit = "pool";
   rearm(record, Date.now());
   await saveJobs();
@@ -502,9 +487,8 @@ export async function switchWithdrawToPool(params) {
 
 /**
  * Re-arms a failed job on a re-sent hand-off. The run clock and the payment window restart. A
- * rejected job sizes and submits afresh; a job whose XCM landed keeps following its message; a
- * Chainflip job whose provider failed starts the rail leg over with the fresh channel the hand-off
- * brings. Not a sale whose key goes home whole, nor one whose payment could not be confirmed.
+ * rejected job sizes and submits afresh; a job whose XCM landed keeps following its message. Not
+ * a sale whose key goes home whole, nor one whose payment could not be confirmed.
  */
 function rearm(record, nowMs) {
   const { failure } = record;
@@ -512,12 +496,10 @@ function rearm(record, nowMs) {
   delete record.failure;
   delete record.lastError;
   delete record.failedAt;
-  delete record.refundSeenAt;
   record.armedAt = nowMs;
   record.state.workedMs = 0;
   if (failure === "rejected" || failure === "timeout") {
     record.state.rejections = 0;
-    if (record.leg?.sweep) record.leg.sweep.rejections = 0;
     // The nonce stays where the refusals left it: nothing went out at the ones they spent.
     if (record.leg?.exact) record.leg.exact.rejections = 0;
   }
@@ -584,8 +566,8 @@ function describeWithdraw(record) {
 
 /**
  * Test networks only: takes the provider's word as delivered for a job on the rail leg, so the
- * walk can be finished where the provider cannot be reached. On a test network the channel is
- * real but the swap never runs, since the provider watches another chain.
+ * walk can be finished where the provider cannot be reached. On a test network the provider never
+ * pays out.
  */
 export async function skipWithdrawRail(params) {
   if (!NETWORK.testnet) {
@@ -624,12 +606,12 @@ export async function withdrawStatus(params) {
 const onTheClock = (record) =>
   !record.done &&
   record.state.fundsSeenAt !== null &&
-  // A PSM with no room for the redeem is waited for without bound: room comes back with every
-  // mint, on the chain's time.
+  // A PSM with no room for the redeem is waited for off the clock: room comes back with every
+  // mint, on the chain's time. The wait has its own bound (`waitedOut`).
   record.state.waitingSince == null &&
   // A sale stops the clock once its PAS has landed: paying its provider is held to the sale's own
   // deadline and to the payment's mortality, not to worker time.
-  !(record.rail === "meld" ? record.landed : record.landed && record.leg?.paid);
+  !(record.rail === "meld" && record.landed);
 
 /** Adds this tick's gap, capped at MAX_TICK_GAP_MS, to the job's worked time while on the clock. */
 function accountWorkedTime(record, nowMs) {
@@ -640,14 +622,32 @@ function accountWorkedTime(record, nowMs) {
   record.state.workedMs = (record.state.workedMs ?? 0) + gap;
 }
 
+/** A direct withdrawal has waited for the PSM's room for as long as a run may take: the tick
+ *  just done left its CASH on the key with no exit out for it. A sale's wait ends with its own
+ *  deadline (`saleOverdue`). */
+const waitedOut = (record, nowMs) =>
+  record.rail === "direct" &&
+  idleAtRedeem(record) &&
+  record.state.waitingSince != null &&
+  nowMs - record.state.waitingSince > RUN_TIMEOUT_MS;
+
 /**
- * Fails a job over the run bound, or past the payment window when this tick read the chain and
- * no CASH has come. Called after the tick.
+ * Fails a job over the run bound, and, when this tick read the chain, holds one that waited out
+ * the PSM's room or fails one past the payment window with no CASH come. Called after the tick.
  */
 function judgeBounds(record, nowMs, read) {
   if (record.phase === "failed") return;
   if (onTheClock(record) && (record.state.workedMs ?? 0) > RUN_TIMEOUT_MS) {
     fail(record, "timeout", `conversion exceeded ${RUN_TIMEOUT_MS}ms of worker time`);
+    return;
+  }
+  // Held on this tick's reading alone: a job back from a long pause redeems if there is room now.
+  if (read && waitedOut(record, nowMs)) {
+    fail(
+      record,
+      "held",
+      `withdrawal held: the PSM had no room for the redeem for ${RUN_TIMEOUT_MS}ms`,
+    );
     return;
   }
   const armedAt = record.armedAt ?? record.createdAt;
@@ -658,49 +658,35 @@ function judgeBounds(record, nowMs, read) {
   }
 }
 
-/** The best block the key's payment to the provider was seen in, or for an exact payment whose
- *  answer was lost the best head it was read paid at, while the finalized chain has not settled
- *  it; null once it has, and for a sweep whose answer was lost. */
+/** The best block the key's payment to the provider was seen in, or for a payment whose answer
+ *  was lost the best head it was read paid at, while the finalized chain has not settled it; null
+ *  once it has. */
 const paymentSeen = (record) =>
-  record.leg?.paid === true ? (record.leg.exact?.seen ?? record.leg.sweep?.seen ?? null) : null;
+  record.leg?.paid === true ? (record.leg.exact?.seen ?? null) : null;
 
 /**
  * The payment's effect on the key, read at one head: the exact figure is out once the key is past
- * the payment's nonce with its balance down by at least the figure; the sweep once one was sent
- * and the key holds none of the sale's token a sweep can move (`readUnswept`).
+ * the payment's nonce with its balance down by at least the figure.
  */
 function paymentShows(record) {
-  const { exact, sweep } = record.leg;
-  if (exact?.seen != null) {
-    const amount = asBig(record.channel?.amount, 0n);
-    return (key) => key.nonce > exact.nonce && asBig(exact.balanceBefore, 0n) - key.free >= amount;
-  }
-  return (unswept) => (sweep?.attempts ?? 0) > 0 && unswept === 0n;
+  const { exact } = record.leg;
+  const amount = asBig(record.channel?.amount, 0n);
+  return (key) => key.nonce > exact.nonce && asBig(exact.balanceBefore, 0n) - key.free >= amount;
 }
 
 /**
  * Settles a payment seen in a best block once Asset Hub's finalized chain is past that block
  * (`paymentOutcome`): final, and the block is let go; gone, and the leg is unpaid again, so the
  * key pays again, the exact figure at its same nonce. A payment that landed in another block than
- * the one it was seen in stands, and so does a sweep in a block too old for the chain to name,
- * which a swap's refund to the key could otherwise pass off as never sent.
+ * the one it was seen in stands.
  */
 async function settlePayment(record) {
   const seen = paymentSeen(record);
   if (seen === null) return;
-  const { exact, sweep } = record.leg;
-  const bySweep = exact?.seen == null;
-  const outcome = await paymentOutcome(record, seen, paymentShows(record), {
-    unknownStands: bySweep,
-    ...(bySweep ? { readKey: readUnswept } : {}),
-  });
+  const { exact } = record.leg;
+  const outcome = await paymentOutcome(record, seen, paymentShows(record));
   if (outcome === "pending") return;
-  record.leg = {
-    ...record.leg,
-    ...(exact?.seen == null ? {} : { exact: { ...exact, seen: null } }),
-    ...(sweep?.seen == null ? {} : { sweep: { ...sweep, seen: null } }),
-    paid: outcome === "final",
-  };
+  record.leg = { ...record.leg, exact: { ...exact, seen: null }, paid: outcome === "final" };
 }
 
 /**
@@ -717,18 +703,15 @@ async function tickRailLeg(record) {
   }
   // A payment in a block the chain replaced is taken back before the provider is read.
   await settlePayment(record);
-  // A Meld sale pays the exact figure its provider quoted, never everything the key holds. A swap
-  // sale pays everything into its Chainflip channel, whose fill-or-kill floor covers the figure.
-  const exactAmount =
-    record.rail === "meld" && swapOf(record) === null ? asBig(record.channel?.amount, 0n) : null;
-  if (exactAmount !== null && exactAmount <= 0n) {
+  // A sale pays the exact figure its provider quoted, never everything the key holds.
+  const exactAmount = asBig(record.channel?.amount, 0n);
+  if (exactAmount <= 0n) {
     fail(record, "channel-mismatch", "the sale carries no amount to pay its provider");
     return;
   }
   const state = {
     handoff: handoffOf(record),
     paid: record.leg?.paid === true,
-    sweep: record.leg?.sweep ?? freshSweepState(),
     reading: record.leg?.reading ?? null,
   };
   const exact = record.leg?.exact ?? freshExactPayState();
@@ -737,8 +720,7 @@ async function tickRailLeg(record) {
       // A deadline a re-sent hand-off moved out while this tick ran is kept.
       handoff: laterDeadline(state.handoff, record.leg?.handoff),
       paid: state.paid,
-      sweep: state.sweep,
-      ...(exactAmount === null ? {} : { exact }),
+      exact,
       reading: state.reading,
     };
   };
@@ -752,35 +734,12 @@ async function tickRailLeg(record) {
     outcome = await railTickOnce(
       {
         rail,
-        pay: (handoff, sweep) =>
-          exactAmount === null
-            ? payRail(record, handoff, sweep, hooks)
-            : payRailExact(record, handoff, exactAmount, exact, hooks),
+        pay: (handoff) => payRailExact(record, handoff, exactAmount, exact, hooks),
         tickTimeoutMs: DEFAULT_WITHDRAW_TICK_TIMEOUT_MS,
-        // The Chainflip channel of a swap sale must pay out to the provider's deposit address.
-        destinationAddress:
-          swapOf(record) === null ? record.destination?.address : record.channel?.address,
-        ...(record.rail === "chainflip" || swapOf(record) !== null
-          ? { refundAddress: record.keyAddress }
-          : {}),
-        ...(record.rail === "chainflip"
-          ? { payoutAsset: { chain: record.destination.chain, asset: record.destination.asset } }
-          : {}),
-        ...(exactAmount === null
-          ? swapOf(record) === null
-            ? {}
-            : {
-                // As for the exact payment: a sweep whose answer was lost is read off the chain
-                // before Meld, whose order may have closed once the swap paid it.
-                landed: () => swapSweptOut(record, state.sweep),
-              }
-          : {
-              payout: "off-chain",
-              amount: exactAmount,
-              // A payment whose answer was lost is read off the chain before the adapter, whose
-              // record of an order that got its funds may already read as closed.
-              landed: () => exactPaymentOut(record, exactAmount, exact),
-            }),
+        amount: exactAmount,
+        // A payment whose answer was lost is read off the chain before the adapter, whose record
+        // of an order that got its funds may already read as closed.
+        landed: () => exactPaymentOut(record, exactAmount, exact),
         // Outlasts every bound inside the hand that pays, so it never fires mid transfer.
         payTimeoutMs: PAY_TIMEOUT_MS,
         now: Date.now,
@@ -799,14 +758,14 @@ async function tickRailLeg(record) {
     // provider's refusal does not say nothing was sent. The job holds until the chain settles it:
     // the attempt lands and the sale is paid, or it outlives its mortality unlanded and the
     // refusal stands (see `exactPaymentLanded`).
-    if (refused && exactAmount !== null && exact.inFlight) {
+    if (refused && exact.inFlight) {
       record.lastError = brief(
         `the provider refused the sale while a payment to it may still land: ${error.message}`,
       );
       return;
     }
-    // Nothing moved: the native is still on the key. A fresh Chainflip channel can carry it; a
-    // sale's key goes home whole (see `returnDue`).
+    // Nothing moved: what the sale landed is still on the key, and goes home whole (see
+    // `returnDue`).
     if (error instanceof ChannelExpiredError) {
       fail(record, "channel-expired", error.message);
       return;
@@ -837,22 +796,20 @@ async function tickRailLeg(record) {
 const residueSessionId = (record) => `${record.sessionId}/residue`;
 
 /**
- * What a Meld sale still owes the purse: `residue`, what the key holds once the provider is paid,
- * or `whole`, everything it holds when the sale failed before the provider could be paid. Null
- * when nothing is owed, once the way home is on the job, and while a payment or a message may
- * still land: a key that may have paid moves nothing more until the chain has settled it
- * (`settleInFlight`).
+ * What a job's key still owes the purse: `residue`, what a sale's key holds once the provider is
+ * paid, or `whole`, everything the key holds when the job failed for good before its funds left
+ * it (`endsWhole`). Null when nothing is owed, once the way home is on the job, and while a
+ * payment or a message may still land: a key that may have paid moves nothing more until the
+ * chain has settled it (`settleInFlight`).
  */
 function returnDue(record, nowMs = Date.now()) {
-  if (record.rail !== "meld" || record.residue !== undefined) return null;
+  if (record.residue !== undefined) return null;
   if (record.leg?.paid === true) {
     // A payment in a block the chain may yet replace is not out for good: nothing goes home until
     // that block is final.
-    if (paymentSeen(record) !== null) return null;
-    // A swap sale's key is empty once paid, until the swap ends: a refund comes back to it.
-    return swapOf(record) !== null && isLive(record) ? null : "residue";
+    return paymentSeen(record) !== null ? null : "residue";
   }
-  if (record.phase !== "failed" || KEPT_ON_FAILURE.has(record.failure)) return null;
+  if (record.phase !== "failed" || !endsWhole(record)) return null;
   if (record.leg?.exact?.inFlight === true || submitMayLand(record, nowMs)) return null;
   return "whole";
 }
@@ -929,20 +886,19 @@ function saleOverdue(record, nowMs) {
   );
 }
 
-/** The way home of a sale's key is started and not yet known to be over. */
+/** The way home of a job's key is started and not yet known to be over. */
 const wayHomeOpen = (record) =>
-  record.rail === "meld" &&
   record.residue?.returning === true &&
   typeof record.residue.sessionId === "string" &&
   record.residue.returned !== true &&
   record.residue.stuck !== true;
 
-/** The sale's key goes home whole, or already is on its way. */
+/** The job's key goes home whole, or already is on its way. */
 const goesHomeWhole = (record) => record.residue?.whole === true || returnDue(record) === "whole";
 
-/** A failed job neither a re-sent hand-off nor the user's switch revives: a sale whose key goes
- *  home whole never pays its provider again, and one whose payment could not be confirmed waits
- *  for a person. */
+/** A failed job neither a re-sent hand-off nor the user's switch revives: one whose key goes
+ *  home whole is over, a sale never paying its provider again, and one whose payment could not be
+ *  confirmed waits for a person. */
 const unrevivable = (record) => goesHomeWhole(record) || record.failure === "unresolved";
 
 /**
@@ -953,8 +909,10 @@ const unrevivable = (record) => goesHomeWhole(record) || record.failure === "unr
  * would take the provider's figure too, and one below `residueReturnFloor`, or that its own fees
  * would take, stays on the key. A sale that ended unpaid sends everything, wherever it is: the
  * CASH still on People when the price moved, the token on Asset Hub when the provider closed the
- * order, the CASH on Asset Hub when the PSM tier's exit could not pay the promise. The exchange is
- * held to the bound the sale itself went out under.
+ * order, the CASH on Asset Hub when the PSM tier's exit could not pay the promise or the sale
+ * missed its floor there, the native on Asset Hub when a stable's second hop did. A direct
+ * withdrawal that could not land its minimum goes home the same way, from wherever its funds are.
+ * The exchange is held to the bound the sale itself went out under.
  */
 async function sendHome(record, kind) {
   const sale = recordedRoute(record);
@@ -976,17 +934,6 @@ async function sendHome(record, kind) {
       kind === "residue" ? "residue read" : "key read on asset hub",
     );
     if (kind === "residue") {
-      // A swap that failed after the key paid refunds its USDT to the key: the key is read again
-      // until Chainflip says the refund will not come, however long its egress takes.
-      if (swapOf(record) !== null && held === 0n && record.phase === "failed") {
-        const refund = await swapRefund(record);
-        if (refund === "pending") throw new Error("waiting for the swap's refund to reach the key");
-        if (refund === "failed") {
-          // Chainflip could not send it back: a person must, so the key is not read again.
-          record.residue = { amount: "0", returning: false, stuck: true };
-          return;
-        }
-      }
       // The way home is sized from the finalized head, where a payment a best block holds has not
       // left the key yet. It starts once both heads agree on what the key holds.
       const settled = await bounded(
@@ -1000,12 +947,20 @@ async function sendHome(record, kind) {
         throw new Error("waiting for the payment to be final before the residue goes home");
       }
     }
-    // Only a sale that ended unpaid can have its CASH still on the key: a paid one has redeemed
-    // it, and what the redeem left is dust.
-    const cash =
-      kind === "whole" ? await readKey(TOKENS.CASH.assetHubId, "key cash read on asset hub") : 0n;
-    if (held >= residueReturnFloor(token) || cash >= residueReturnFloor(TOKENS.CASH)) {
-      route = await wayHomeRoute(assetHubApi, sale, held, cash);
+    // Only a job that ended whole can still have on the key the CASH its sale never sold, or the
+    // native a stable's second hop never did: a paid one sold both, and what that left is dust.
+    const unsold = (assetHubId, what) => (kind === "whole" ? readKey(assetHubId, what) : 0n);
+    const cash = await unsold(TOKENS.CASH.assetHubId, "key cash read on asset hub");
+    const native =
+      token.assetHubId === undefined
+        ? held
+        : await unsold(undefined, "key native read on asset hub");
+    if (
+      held >= residueReturnFloor(token) ||
+      cash >= residueReturnFloor(TOKENS.CASH) ||
+      native >= residueReturnFloor(TOKENS.PAS)
+    ) {
+      route = await wayHomeRoute(assetHubApi, sale, held, cash, native);
       terms = await sizeWayHome(record, route);
     }
     if (terms === null) {
@@ -1022,7 +977,7 @@ async function sendHome(record, kind) {
         record.residue = { whole: true, returning: false };
         return;
       }
-      route ??= await wayHomeRoute(assetHubApi, sale, held, cash);
+      route ??= await wayHomeRoute(assetHubApi, sale, held, cash, native);
     }
   } finally {
     client.destroy();
@@ -1042,18 +997,19 @@ async function sendHome(record, kind) {
 }
 
 /**
- * The funding route a sale's key takes home. CASH the PSM tier landed on the key and never
- * redeemed goes home as it is, on the dotUSD tier. The native takes the pool, as every native
- * deposit does. A stable, the PSM's external, is minted back through the PSM when it can serve
- * `held` and swapped through the stable pool otherwise, the way a stable deposit on the on-ramp
- * is.
+ * The funding route a job's key takes home, which carries one asset. CASH on the key, what the
+ * PSM tier landed and never redeemed or what a sale that missed its floor left, goes home as it
+ * is, on the dotUSD tier, ahead of anything beside it: the sale was not made, so the CASH is what
+ * the key is worth. The native takes the pool, as every native deposit does: a sale's own
+ * landing, or what a stable's first hop bought when the second missed and no stable came of it.
+ * A stable, the PSM's external, is minted back through the PSM when it can serve `held` and
+ * swapped through the stable pool otherwise, the way a stable deposit on the on-ramp is.
  */
-async function wayHomeRoute(assetHubApi, sale, held, cash) {
-  if (held < residueReturnFloor(depositTokenOf(sale)) && cash >= residueReturnFloor(TOKENS.CASH)) {
-    return { tier: "dotusd" };
-  }
-  if (sale.external === undefined) return { tier: "pool" };
+async function wayHomeRoute(assetHubApi, sale, held, cash, native) {
+  if (cash >= residueReturnFloor(TOKENS.CASH)) return { tier: "dotusd" };
   const token = depositTokenOf(sale);
+  const boughtNative = held < residueReturnFloor(token) && native >= residueReturnFloor(TOKENS.PAS);
+  if (sale.external === undefined || boughtNative) return { tier: "pool" };
   // The one tier this worker decides. Every other route is the surface's, frozen on the hand-off
   // with the figure the user was quoted; no user was quoted a figure for the residue.
   return bounded(
@@ -1135,58 +1091,6 @@ function pursePayMayLand(record, nowMs = Date.now()) {
 async function startWayHome(record) {
   const started = await startFunding(wayHomeParams(record));
   if (started?.error) throw new Error(started.reason ?? started.error);
-}
-
-/** How long after Chainflip witnessed a refund the key is read for it, should the key's read lag
- *  the chain Chainflip watched. */
-const REFUND_SETTLE_MS = 600_000;
-
-/** A swap sale's sweep went out: one was tried, and the key holds none of the sale's token. The
- *  sweep's own rule, since it moves everything and reaps the key behind it. */
-async function swapSweptOut(record, sweep) {
-  if ((sweep?.attempts ?? 0) === 0) return false;
-  const client = await connectChain(record.assetHubGenesis, "asset hub");
-  try {
-    const held = await bounded(
-      readUnswept(
-        client.getTypedApi(paseo_next_v2),
-        record.keyPublicKeyHex,
-        depositTokenOf(recordedRoute(record)),
-      ),
-      DEFAULT_WITHDRAW_TICK_TIMEOUT_MS,
-      "key read on asset hub",
-    );
-    return held === 0n;
-  } finally {
-    client.destroy();
-  }
-}
-
-/**
- * Where a failed swap sale's refund stands, by Chainflip's own word, read afresh: "none" when the
- * swap delivered to the provider, or the refund was witnessed long enough ago to be on the key;
- * "failed" when its egress failed; "pending" until one of those, with no clock of its own, since a
- * refund held up by an egress incident still lands. A read that fails throws, and the next pass
- * asks again.
- */
-async function swapRefund(record, nowMs = Date.now()) {
-  if (record.leg?.reading?.swapDelivered === true) return "none";
-  const rail = railFor(record.rail, record);
-  if (rail === null) return "none";
-  const reading = await bounded(
-    rail.status(record.leg.handoff.id),
-    DEFAULT_WITHDRAW_TICK_TIMEOUT_MS,
-    "swap refund read",
-  );
-  record.leg = { ...record.leg, reading };
-  if (reading.swapDelivered === true) return "none";
-  const refund = reading.refundEgress;
-  if (refund?.failure !== undefined) return "failed";
-  if (refund?.witnessedAt !== undefined) {
-    record.refundSeenAt ??= nowMs;
-    return nowMs - record.refundSeenAt < REFUND_SETTLE_MS ? "pending" : "none";
-  }
-  return "pending";
 }
 
 /** The funding job that carries a sale's key home: a job on the key through the route its way
@@ -1340,6 +1244,7 @@ async function tickRecord(record, nowMs) {
     state.destinationBefore = asBig(record.state.destinationBefore, null);
     state.expectedLanding = asBig(record.state.expectedLanding, null);
     state.arrivalFloor = asBig(record.state.arrivalFloor, null);
+    state.nativeFloor = asBig(record.state.nativeFloor, null);
     state.fundsSeenAt = record.state.fundsSeenAt ?? null;
     state.psmRefusals = record.state.psmRefusals ?? 0;
     state.waitingSince = record.state.waitingSince ?? null;
@@ -1368,6 +1273,7 @@ async function tickRecord(record, nowMs) {
           state.destinationBefore === null ? null : String(state.destinationBefore),
         expectedLanding: state.expectedLanding === null ? null : String(state.expectedLanding),
         arrivalFloor: state.arrivalFloor === null ? null : String(state.arrivalFloor),
+        nativeFloor: state.nativeFloor === null ? null : String(state.nativeFloor),
         fundsSeenAt: state.fundsSeenAt,
         psmRefusals: state.psmRefusals,
         waitingSince: state.waitingSince,
@@ -1397,23 +1303,22 @@ async function tickRecord(record, nowMs) {
           sale,
           slippagePct: record.slippagePct,
           transfer,
-          // A Meld sale promised its provider an exact figure out of what lands: the sale must
-          // cover it, its fee and what the key keeps to stay alive, or nothing leaves People. A
-          // sale through a swap promised what its channel was quoted on, the key's fee included.
-          ...(swapOf(record) !== null
-            ? { minLanding: async () => asBig(record.swap.amount, 0n) }
-            : record.rail === "meld"
-              ? {
-                  minLanding: () =>
-                    exactPaymentFloor(
-                      assetHubApi,
-                      key.address,
-                      record.channel.address,
-                      asBig(record.channel.amount, 0n),
-                      landingToken,
-                    ),
-                }
-              : {}),
+          // A sale promised its provider an exact figure out of what lands: the sale must cover
+          // it, its fee and what the key keeps to stay alive. A direct withdrawal must land the
+          // least its user confirmed, for the exit it leaves by. Short of either, nothing more
+          // leaves the key.
+          minLanding:
+            record.rail === "meld"
+              ? () =>
+                  exactPaymentFloor(
+                    assetHubApi,
+                    key.address,
+                    record.channel.address,
+                    asBig(record.channel.amount, 0n),
+                    landingToken,
+                  )
+              : async () =>
+                  BigInt(state.exit === "pool" ? record.poolMinLanding : record.minLanding),
           tickTimeoutMs: DEFAULT_WITHDRAW_TICK_TIMEOUT_MS,
           submitTimeoutMs: DEFAULT_WITHDRAW_SUBMIT_TIMEOUT_MS,
           // One anchor on People per tick serves every submit there; the exit on Asset Hub takes
@@ -1425,11 +1330,12 @@ async function tickRecord(record, nowMs) {
           readDestinationOnAssetHub: (hex) =>
             readDestinationBalance(assetHubApi, hex, landingToken.assetHubId),
           readKeyOnAssetHub: async (hex, at) => {
-            const [{ free: cash, nonce }, usdt] = await Promise.all([
-              readAssetHubAccount(assetHubApi, hex, TOKENS.CASH, { at }),
+            const [{ free: native, nonce }, cash, usdt] = await Promise.all([
+              readAssetHubAccount(assetHubApi, hex, TOKENS.PAS, { at }),
+              readDestinationBalance(assetHubApi, hex, TOKENS.CASH.assetHubId, { at }),
               readDestinationBalance(assetHubApi, hex, landingToken.assetHubId, { at }),
             ]);
-            return { cash, usdt, nonce };
+            return { cash, usdt, native, nonce };
           },
           now: Date.now,
           // Persisted before the broadcast leaves.
@@ -1498,7 +1404,7 @@ const isDue = (record) =>
   inFlightAfterFailure(record);
 
 /**
- * Drives every live job one tick, and sends home what a sale's key still owes the purse, done or
+ * Drives every live job one tick, and sends home what a job's key still owes the purse, done or
  * failed, following that way home until it is over. A done job is ticked on until the blocks its
  * transactions were seen in are final, and is live again when one was replaced. Per-job errors are
  * recorded on the job and contained. A job ends only through `fail` or its message's processing;
@@ -1526,17 +1432,19 @@ export async function tickAllWithdraw() {
           if (error instanceof WithdrawRejectedError) {
             fail(record, "rejected", error.message);
           } else if (error instanceof WithdrawHeldError) {
-            // The PSM refused the redeem for a reason waiting cannot clear, three times over:
-            // the CASH stays on the key until a re-sent hand-off re-arms the count.
+            // The PSM refused the redeem for a reason waiting cannot clear, three times over, or
+            // the pool the user chose instead cannot land its minimum: the CASH stays on the key
+            // until a re-sent hand-off re-arms the count.
             fail(record, "held", error.message);
           } else if (error instanceof RedeemTooSmallError) {
             // Once the exit's fee and the account's minimum are left behind, the CASH on the key
             // is under what any exit can take. It stays there for a person; no tick can move it.
             fail(record, "too-small", error.message);
           } else if (error instanceof CommitmentUnfundableError && !submitMayLand(record, nowMs)) {
-            // The price moved past what the sale promised its provider before anything left
-            // People. The CASH goes home (see `returnDue`). Not while an earlier submit may still
-            // land, which would move that CASH on.
+            // The price moved past what the withdrawal is held to, the payment a sale promised
+            // its provider or the least a direct one may land: before the funds left the key, or
+            // under the sale on Asset Hub, which left them on the key there. They go home (see
+            // `returnDue`). Not while an earlier submit may still land, which would move them on.
             fail(record, "unfundable", error.message);
           } else {
             // Other errors are transient; the next wake retries.

@@ -1,5 +1,5 @@
-// Offline coverage for the People port: foreign-id mapping, guard rejections, sweep routing, and
-// the CASH constants.
+// Offline coverage for the People port: foreign-id mapping, guard rejections, and the CASH
+// constants.
 
 import { describe, expect, it } from "vitest";
 import type { PolkadotClient } from "polkadot-api";
@@ -7,18 +7,9 @@ import { NETWORK } from "@getsome/core";
 import { CASH_DECIMALS, CASH_LOCATION, CASH_SETTLEMENT } from "./cash";
 import { createPeopleChainPort } from "./port";
 
-/** Stub client: the storage reads + transfer_all txs the tests touch, with call capture. */
+/** Stub client: the storage reads the tests touch, with call capture. */
 function stubClient(balances: { free?: bigint; cash?: bigint } = {}) {
-  const txCalls: Array<{ pallet: string; args: unknown }> = [];
   const readOptions: Array<unknown> = [];
-  const fakeTx = (pallet: string) => (args: unknown) => {
-    return {
-      signAndSubmit: async () => {
-        txCalls.push({ pallet, args });
-        return { ok: true, txHash: "0xsweep" };
-      },
-    };
-  };
   const api = {
     query: {
       System: {
@@ -38,14 +29,9 @@ function stubClient(balances: { free?: bigint; cash?: bigint } = {}) {
         },
       },
     },
-    tx: {
-      Balances: { transfer_all: fakeTx("Balances") },
-      Assets: { transfer_all: fakeTx("Assets") },
-    },
   };
   return {
     client: { getTypedApi: () => api } as unknown as PolkadotClient,
-    txCalls,
     readOptions,
   };
 }
@@ -109,44 +95,6 @@ describe("createPeopleChainPort", () => {
         { dest: "5User", settlement: { kind: "native" } },
       ),
     ).rejects.toThrow(/cannot submit/);
-  });
-
-  it("foreign sweep drains via Assets.transfer_all with the CASH location (no stale read)", async () => {
-    const { client, txCalls } = stubClient();
-    const port = createPeopleChainPort({ client });
-    const res = await port.sweep("5User", { address: "5Eph", signer: {} }, CASH_SETTLEMENT);
-    expect(res).toEqual({ ok: true, txRef: "0xsweep" });
-    expect(txCalls).toEqual([
-      {
-        pallet: "Assets",
-        args: {
-          id: CASH_LOCATION,
-          dest: { type: "Id", value: "5User" },
-          keep_alive: false,
-        },
-      },
-    ]);
-  });
-
-  it("native sweep drains via Balances.transfer_all", async () => {
-    const { client, txCalls } = stubClient();
-    const port = createPeopleChainPort({ client });
-    await port.sweep("5User", { address: "5Eph", signer: {} }, { kind: "native" });
-    expect(txCalls).toEqual([
-      {
-        pallet: "Balances",
-        args: { dest: { type: "Id", value: "5User" }, keep_alive: false },
-      },
-    ]);
-  });
-
-  it("sweep of an unknown foreign id throws before any tx is built", async () => {
-    const { client, txCalls } = stubClient();
-    const port = createPeopleChainPort({ client });
-    await expect(
-      port.sweep("5User", { address: "5Eph", signer: {} }, { kind: "foreign", id: "nope" }),
-    ).rejects.toThrow(/unknown foreign asset id/);
-    expect(txCalls).toEqual([]);
   });
 });
 

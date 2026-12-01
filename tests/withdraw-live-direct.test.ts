@@ -12,7 +12,6 @@ vi.mock("../lib/host-payments", () => ({
   requestPayment: vi.fn(),
   subscribePaymentStatus: vi.fn(),
 }));
-vi.mock("../lib/chainflip-backend", () => ({ NETWORK: "mainnet" }));
 
 // The fee estimate asks the chains how CASH moves and reads People's pool; here the move is a
 // teleport and the fees are the 0.45 CASH the figures below assume. The sale the chain picks for
@@ -54,7 +53,13 @@ vi.mock("../lib/host-chain", () => ({
   }),
 }));
 
-import { chooseWithdrawRoute, quoteDirectReceive } from "../lib/withdraw-live";
+import {
+  chooseWithdrawRoute,
+  directFundable,
+  directMinLanding,
+  quoteDirectReceive,
+  withdrawHandoff,
+} from "../lib/withdraw-live";
 
 const PSM = { tier: "psm", external: "USDT", feeRate: 5_000 } as const;
 /** What the redeem leaves on the key of the CASH that reaches it: its fee, 0.05 CASH at the
@@ -76,6 +81,34 @@ describe("what a direct withdrawal lands per token", () => {
     // account's minimum take.
     expect(await quoteDirectReceive(400_000n, { tier: "dotusd" })).toBe(0n);
     expect(await quoteDirectReceive(450_000n + KEPT_ON_KEY, PSM)).toBe(0n);
+  });
+
+  it("holds the worker to the figure less its 1% floor and the 0.5% margin, on every tier, and the hand-off carries it", () => {
+    expect(directMinLanding(20_550_000n)).toBe(20_241_750n);
+    const handoff = withdrawHandoff({
+      sourceId: "wd:usdt-assethub",
+      n: 1,
+      key: { address: "5Key", publicKeyHex: `0x${"07".repeat(32)}` },
+      amount: 21_000_000n,
+      destination: { chain: "Asset Hub", asset: "USDT", address: "5Dest" },
+      landingHex: `0x${"aa".repeat(32)}`,
+      rail: "direct",
+      sale: PSM,
+      minLanding: directMinLanding(20_550_000n),
+      paymentExpiresAt: 1,
+    });
+    expect(handoff).toMatchObject({ ...PSM, minLanding: "20241750" });
+  });
+
+  it("takes a fresh estimate only when its 1% floor still meets the minimum, and a PSM one on the figure itself", () => {
+    // 20 DOT shown, so 19.70 at least; a fresh 19.80 is over that, and its floor of 19.602 under.
+    const minLanding = directMinLanding(200_000_000_000n);
+    expect(minLanding).toBe(197_000_000_000n);
+    expect(directFundable(198_000_000_000n, { tier: "pool" }, minLanding)).toBe(false);
+    expect(directFundable(198_989_898_989n, { tier: "pool" }, minLanding)).toBe(false);
+    expect(directFundable(198_989_898_990n, { tier: "pool" }, minLanding)).toBe(true);
+    expect(directFundable(minLanding, PSM, minLanding)).toBe(true);
+    expect(directFundable(minLanding - 1n, PSM, minLanding)).toBe(false);
   });
 
   it("decides the native and dotUSD without a chain read", async () => {

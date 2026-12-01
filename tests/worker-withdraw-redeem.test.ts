@@ -1,8 +1,9 @@
 // The worker's redeem step, offline: the chains are scripted through the clients the engine opens,
 // the tick and the records are real. What this pins is the glue the tick's own tests cannot see:
 // the exit is signed at the key's Asset Hub nonce with Asset Hub's anchor, not People's, the
-// exit's state, nonce and anchor included, is persisted and read back, and the user's switch
-// makes the same step sell on the pool.
+// exit's state, nonce and anchor included, is persisted and read back, the user's switch makes
+// the same step sell on the pool, an exit that cannot land the least the withdrawal is held to is
+// not signed, and a direct withdrawal's wait for the PSM's room ends in the hold.
 
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { AccountId } from "polkadot-api";
@@ -69,6 +70,7 @@ vi.mock("../worker/src/shared.js", async (importOriginal) => {
     query: {
       Psm: {
         PsmDebt: { getValue: async () => mocks.psmDebt },
+        ExternalAssets: { getValue: async () => ({ status: { type: "AllEnabled" } }) },
         Psm: { getValue: async () => ({ min_swap_amount: 1_000_000n }) },
       },
       System: {
@@ -143,6 +145,8 @@ const WITHDRAW_KEY = "getsome.withdraw.jobs";
 const hash32 = (fill: number) => `0x${fill.toString(16).padStart(2, "0").repeat(32)}`;
 const NOW = Date.UTC(2026, 9, 7, 12, 0, 0);
 const DAY = 86_400_000;
+/** The engine's bound on a direct withdrawal's wait for the PSM's room. */
+const RUN_TIMEOUT_MS = 900_000;
 const KEY_HEX = hash32(0x07);
 const LANDING_HEX = hash32(0xaa);
 const LANDING_SS58 = AccountId().dec(LANDING_HEX);
@@ -151,8 +155,9 @@ const CASH_ID = TOKENS.CASH.assetHubId;
 const USDT_ID = TOKENS.USDT.assetHubId;
 
 /** A PSM-tier withdrawal to a USDT address whose XCM has left People: the CASH is due on the
- *  key's own Asset Hub account, the redeem next. */
-function convertingJob(exit?: "psm" | "pool"): StoredJob {
+ *  key's own Asset Hub account, its exit next, held to `minLanding` USDT at least. The pool's is
+ *  the switch's own, beside a hand-off's that only the redeem can land. */
+function convertingJob(exit?: "psm" | "pool", minLanding = "3000000"): StoredJob {
   return {
     v: 1,
     sessionId: "s-1",
@@ -166,6 +171,7 @@ function convertingJob(exit?: "psm" | "pool"): StoredJob {
     tier: "psm",
     external: "USDT",
     feeRate: 5_000,
+    ...(exit === "pool" ? { minLanding: "9000000", poolMinLanding: minLanding } : { minLanding }),
     assetHubGenesis: hash32(0x11),
     peopleGenesis: hash32(0x22),
     peopleParaId: 1004,
@@ -191,7 +197,7 @@ function convertingJob(exit?: "psm" | "pool"): StoredJob {
       ...(exit === undefined ? {} : { exit }),
       workedMs: 0,
     },
-    leg: { handoff: null, paid: false, sweep: { attempts: 0, rejections: 0 }, reading: null },
+    leg: { handoff: null, paid: false, reading: null },
     txs: [],
   };
 }
@@ -358,6 +364,31 @@ describe("the worker's redeem step", () => {
     });
   });
 
+  it("holds a direct withdrawal that has waited for the PSM's room for the run bound, and leaves a sale's wait to its own deadline", async () => {
+    mocks.psmDebt = 0n;
+    const waitingSince = NOW - RUN_TIMEOUT_MS;
+    const waiting = (): StoredJob => {
+      const job = convertingJob();
+      return { ...job, state: { ...job.state, waitingSince } };
+    };
+    const engine = await engineWith(waiting());
+    await engine.tickAllWithdraw();
+    expect(storedJob()).toMatchObject({ phase: "redeem", state: { waitingSince } });
+    vi.setSystemTime(NOW + 1);
+    await engine.tickAllWithdraw();
+    expect(storedJob()).toMatchObject({ phase: "failed", failure: "held" });
+
+    const sale = await engineWith({
+      ...waiting(),
+      rail: "meld",
+      channel: { expiresAt: NOW + DAY },
+    });
+    await sale.tickAllWithdraw();
+    expect(storedJob()).toMatchObject({ phase: "redeem", state: { waitingSince } });
+    expect(storedJob().failure).toBeUndefined();
+    expect(mocks.submits).toEqual([]);
+  });
+
   it("sells the CASH on the pool from the same step once the user chose it", async () => {
     const engine = await engineWith(convertingJob("pool"));
     await engine.tickAllWithdraw();
@@ -380,5 +411,22 @@ describe("the worker's redeem step", () => {
       state: { exit: "pool", redeemSubmitted: true, expectedLanding: "3608708" },
       txs: [{ call: "pool-exit", txHash: "0x1", block: 7 }],
     });
+  });
+
+  it("signs no exit that would land less than it is held to: the redeem ends the job for its key to go home, the pool leaves it held with the exit the PSM's again", async () => {
+    // One unit over what each exit pays: the redeem's net, and the pool's floor.
+    for (const [exit, minLanding, failure] of [
+      ["psm", "9946440", "unfundable"],
+      ["pool", "3608709", "held"],
+    ] as const) {
+      const engine = await engineWith(convertingJob(exit, minLanding));
+      await engine.tickAllWithdraw();
+      expect(mocks.submits, exit).toEqual([]);
+      expect(storedJob(), exit).toMatchObject({
+        phase: "failed",
+        failure,
+        state: { exit: "psm", redeemSubmitted: false },
+      });
+    }
   });
 });

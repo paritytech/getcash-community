@@ -1,7 +1,6 @@
 import { execSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import tailwindcss from "@tailwindcss/vite";
-import { nodePolyfills } from "vite-plugin-node-polyfills";
 import { DECIMALS, readTopUpBounds } from "./app/funding/bounds";
 import { formatFundingAmount } from "./app/funding/selection";
 import { DEFAULT_THEME, THEMES } from "./app/theme/theme";
@@ -111,14 +110,7 @@ export default defineNuxtConfig({
     },
   },
   vite: {
-    plugins: [
-      tailwindcss(),
-      // polkadot-api and @chainflip/sdk expect node globals in the browser bundle
-      nodePolyfills({
-        include: ["buffer", "crypto", "stream", "util", "events", "process"],
-        globals: { Buffer: true, global: true, process: true },
-      }),
-    ],
+    plugins: [tailwindcss()],
     build: { target: "es2022" },
     define: telemetryDefines,
   },

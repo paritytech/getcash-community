@@ -6,6 +6,7 @@ import {
   DEFAULT_SLIPPAGE_PCT,
   DEFAULT_TICK_TIMEOUT_MS,
   DEFAULT_REMOTE_FEE_BUFFER,
+  DIRECT_SLIPPAGE_PCT,
   FundingHeldError,
   FundingShortfallError,
   FundingTrappedError,
@@ -26,6 +27,7 @@ import {
   tickRecovery,
 } from "@getsome/funding";
 import { CASH_SETTLEMENT, createPeopleChainPort } from "@getsome/people";
+import { DEFAULT_WITHDRAW_SLIPPAGE_PCT } from "@getsome/withdraw";
 import { PaymentTopUpErr, PaymentTopUpStatusErr } from "@novasamatech/host-api";
 import { paseo_next_v2, paseo_people_next } from "@polkadot-api/descriptors";
 import { readParams } from "./params.js";
@@ -38,6 +40,7 @@ import {
   createJobStore,
   errorText,
   fromHex,
+  isSlippagePct,
   keypairFor,
   toHex,
 } from "./shared.js";
@@ -69,6 +72,9 @@ const DEPOSIT_WINDOW_MS = 86_400_000;
  *  an outage. The page warns an hour after it left, and asks for a direct deposit again after ten
  *  minutes. */
 const DEPOSIT_RETURN_WINDOW_MS = 86_400_000;
+/** The most slippage a hand-off may name: the larger of what the page sizes a card or bank
+ *  payment and a direct deposit with, since a hand-off does not say which of them it is. */
+const MAX_SLIPPAGE_PCT = Math.max(DEFAULT_SLIPPAGE_PCT, DIRECT_SLIPPAGE_PCT);
 
 const store = createJobStore(FUNDING_KEY, "funding");
 const loadJobs = () => store.load();
@@ -218,9 +224,16 @@ function newRecord(input, nowMs) {
   // The route is the surface's decision, taken once at quote time; a hand-off whose psm route
   // lacks its fee is refused here rather than guessed at.
   const route = recordedRoute(input);
-  const quoteFloorPct = input.quoteFloorPct === undefined ? undefined : Number(input.quoteFloorPct);
-  if (quoteFloorPct !== undefined && !(quoteFloorPct >= 0 && quoteFloorPct < 100)) {
-    throw new Error("startFunding: quoteFloorPct must be a percentage below 100");
+  const slippagePct = input.slippagePct === undefined ? DEFAULT_SLIPPAGE_PCT : input.slippagePct;
+  if (!isSlippagePct(slippagePct, MAX_SLIPPAGE_PCT)) {
+    throw new Error(`startFunding: slippagePct must be above 0 and at most ${MAX_SLIPPAGE_PCT}`);
+  }
+  // Only a withdrawal's key sent home names this floor, and it is that withdrawal's slippage.
+  const { quoteFloorPct } = input;
+  if (quoteFloorPct !== undefined && !isSlippagePct(quoteFloorPct, DEFAULT_WITHDRAW_SLIPPAGE_PCT)) {
+    throw new Error(
+      `startFunding: quoteFloorPct must be above 0 and at most ${DEFAULT_WITHDRAW_SLIPPAGE_PCT}`,
+    );
   }
   const claimIdOffset = input.claimIdOffset === undefined ? 0 : Number(input.claimIdOffset);
   if (
@@ -241,7 +254,7 @@ function newRecord(input, nowMs) {
     settleAmount: settleAmount.toString(),
     remoteFeeBuffer: asBig(input.remoteFeeBuffer, DEFAULT_REMOTE_FEE_BUFFER).toString(),
     keepNativeForFees: asBig(input.keepNativeForFees, DEFAULT_KEEP_NATIVE_FOR_FEES).toString(),
-    slippagePct: Number(input.slippagePct) > 0 ? Number(input.slippagePct) : DEFAULT_SLIPPAGE_PCT,
+    slippagePct,
     // The PSM tier's gate waits for the deposit the quote asked for. Absent on a pool job and on
     // anything quoted before it was recorded.
     ...(typeof input.quotedDeposit === "string" ? { quotedDeposit: input.quotedDeposit } : {}),

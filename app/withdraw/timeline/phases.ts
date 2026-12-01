@@ -22,7 +22,6 @@ const ARRIVAL_MS = MINUTE;
 const NOMINAL: Readonly<Record<WithdrawalRailProvider, readonly [number, ...number[]]>> = {
   // The direct rail lands with the XCM itself: its arrival absorbs the send.
   direct: [90 * SECOND, ARRIVAL_MS],
-  chainflip: [90 * SECOND, ARRIVAL_MS, MINUTE, 3 * MINUTE, 2 * MINUTE, 15 * MINUTE],
   // A payout the provider settles in its own time, a bank's included.
   meld: [90 * SECOND, ARRIVAL_MS, 5 * MINUTE, 10 * MINUTE, HOUR, 23 * HOUR],
 };
@@ -46,6 +45,12 @@ export function workerStuck(record: WithdrawalRecord): boolean {
     worker.lastError !== undefined ||
     (worker.failure !== undefined && !isWithdrawalSideExit(record))
   );
+}
+
+/** The worker is at the redeem and the PSM has no room for it: it waits there for a mint. */
+export function waitingForRoom(record: WithdrawalRecord): boolean {
+  const worker = record.witnesses.worker;
+  return worker?.known === true && worker.phase === "redeem" && worker.waitingSince !== undefined;
 }
 
 /** The conversion's parts, swap then convert, each complete once the worker is past it and the
@@ -95,7 +100,9 @@ export function withdrawalPhase(record: WithdrawalRecord, index: number): PhaseI
   const expectedMs = nominalMs(record.rail.provider, index);
   const stuck = workerStuck(record);
   if (index === 0) return { parts: conversionParts(record, expectedMs), delayed: stuck };
-  if (index === 1) return { parts: arrivalParts(record, expectedMs), delayed: stuck };
+  if (index === 1) {
+    return { parts: arrivalParts(record, expectedMs), delayed: stuck || waitingForRoom(record) };
+  }
   // The hand-off is timed from the rail leg's start; the later phases from the milestone that
   // opened them, which the facts stamp.
   const { status } = record;

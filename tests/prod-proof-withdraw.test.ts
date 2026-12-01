@@ -134,17 +134,20 @@ describe.runIf(process.env.PROD_PROOF_WITHDRAW === "1")("withdrawal production p
                 pas: await readPas(ss58, at),
               }),
               readKeyOnAssetHub: async (hex, at) => {
-                const { free: cash, nonce } = await readAssetHubAccount(
+                const { free: native, nonce } = await readAssetHubAccount(
                   assetHubApi,
                   hex,
-                  TOKENS.CASH,
+                  TOKENS.PAS,
                   { at },
                 );
                 return {
-                  cash,
+                  cash: await readDestinationBalance(assetHubApi, hex, TOKENS.CASH.assetHubId, {
+                    at,
+                  }),
                   usdt: await readDestinationBalance(assetHubApi, hex, TOKENS.USDT.assetHubId, {
                     at,
                   }),
+                  native,
                   nonce,
                 };
               },

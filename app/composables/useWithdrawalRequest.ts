@@ -37,8 +37,8 @@ import {
   sameRequestRef,
   type RequestRef,
 } from "../utils/request-index";
-import { formatLanding } from "../withdraw/destinations";
 import { meldSellClient } from "../withdraw/meld-client";
+import { landingFigure, type LandingFigure } from "../withdraw/offers";
 import { workerSessionId } from "~~/lib/coinage";
 import { isHosted } from "~~/lib/host-account";
 import { devLog } from "~~/lib/log";
@@ -58,6 +58,9 @@ export interface WithdrawalStart {
   landingHex: string;
   /** The sale the worker makes on Asset Hub, as the quote decided it for the destination. */
   sale: ConversionRoute;
+  /** The least the destination may receive of the figure the user confirmed, base units of the
+   *  asset that lands (`directMinLanding`). */
+  minLanding: bigint;
 }
 
 export type WithdrawalStartOutcome =
@@ -147,6 +150,10 @@ export function useWithdrawalRequest() {
         reason: "Withdrawals are only available inside the Polkadot App.",
       };
     }
+    // The worker takes no direct withdrawal without a minimum to hold it to, so none is created.
+    if (input.minLanding <= 0n) {
+      return { ok: false, ref: null, reason: "The amount does not cover the network fees." };
+    }
     const live = await import("~~/lib/withdraw-live");
     if (!(await live.cashCanMove())) {
       return {
@@ -172,6 +179,7 @@ export function useWithdrawalRequest() {
       landingHex: input.landingHex,
       rail: "direct",
       sale: input.sale,
+      minLanding: input.minLanding,
       paymentExpiresAt,
     });
     const record: WithdrawalRecord = {
@@ -383,13 +391,6 @@ export function useWithdrawalRequest() {
       await handOff(ref, live);
       return { ok: true };
     }
-    // A sale through an offramp lane is never paid: no swap is opened for it.
-    if (record.sale.lane !== undefined) {
-      return {
-        ok: false,
-        reason: "This sale is no longer available. Your CASH is still in your balance.",
-      };
-    }
     // The address may have been named long before the seller came back to it.
     const client = meldSellClient();
     if (client === null) {
@@ -520,14 +521,11 @@ export function useWithdrawalRequest() {
   }
 
   /** A user retry: a failed payment is prompted again under a fresh attempt; a failed conversion
-   *  is handed to the worker again. A Chainflip send that failed is refused. */
+   *  is handed to the worker again. */
   async function retry(ref: RequestRef): Promise<boolean> {
     const record = requests.get(ref);
     if (record === undefined || record.kind !== "withdrawal") return false;
     const step = record.failure?.step;
-    // No channel is opened for a failed Chainflip send. A fiat sale keeps its one order: the key
-    // pays the channel it has, which the worker checks against the provider again.
-    if (step === "send" && record.rail.provider === "chainflip") return false;
     if (!(await requests.retryWithdrawal(ref))) return false;
     if (step !== "payment") return true;
     // A sale is priced again before the purse is asked again, by its route, which follows the
@@ -540,13 +538,16 @@ export function useWithdrawalRequest() {
   }
 
   /** The user's switch of a held withdrawal to the pool: the worker sells the CASH on the key's
-   *  Asset Hub account through the pool, for the same stable the sale froze. */
-  const switchToPool = (ref: RequestRef): Promise<boolean> => requests.switchWithdrawalToPool(ref);
+   *  Asset Hub account through the pool, for the same stable the sale froze, held to the least
+   *  of the `figure` the user was shown for it. */
+  const switchToPool = (ref: RequestRef, figure: LandingFigure): Promise<boolean> =>
+    requests.switchWithdrawalToPool(ref, figure.minLanding);
 
-  /** What the pool would land for a withdrawal's amount at today's prices, as the summary shows
-   *  the estimate, in the asset the destination takes. Null for any withdrawal but a PSM-tier
-   *  one, the only one a hold can leave on the key. */
-  async function poolFigure(ref: RequestRef): Promise<string | null> {
+  /** What the pool would land for a withdrawal's amount at today's prices and the least of it the
+   *  switch holds the worker to, as the summary shows its own, in the asset the destination
+   *  takes. Null for any withdrawal but a PSM-tier one, the only one a hold can leave on the
+   *  key. */
+  async function poolFigure(ref: RequestRef): Promise<LandingFigure | null> {
     const record = requests.get(ref);
     if (record === undefined || record.kind !== "withdrawal") return null;
     const sale = recordedRoute(record.handoff);
@@ -556,7 +557,7 @@ export function useWithdrawalRequest() {
     const units = await live.quoteDirectReceive(BigInt(record.handoff.amount), route);
     const token = depositTokenOf(route);
     const symbol = record.rail.provider === "direct" ? record.destination.asset : token.symbol;
-    return `${formatLanding(units, token.decimals)} ${symbol}`;
+    return landingFigure(units, live.directMinLanding(units), token.decimals, symbol);
   }
 
   /** Cancels a withdrawal nothing was paid for, after the store's last look at the key and the
@@ -616,7 +617,7 @@ export function useWithdrawalRequest() {
     return "ok";
   }
 
-  /** Dev builds only: takes the provider's swap as delivered, where the provider cannot be
+  /** Dev builds only: takes the provider's sale as delivered, where the provider cannot be
    *  reached. The worker's next pass reports the job done and the record moves to sent. */
   async function skipRail(ref: RequestRef): Promise<void> {
     const record = requests.get(ref);

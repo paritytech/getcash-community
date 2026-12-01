@@ -27,9 +27,8 @@ export const JOURNEYS = {
     // the swap, the mint and the claim are the app's to move
     stuckMs: 300_000,
     // the person pays or sends the deposit; the provider confirms it and
-    // carries it to the account (a BTC deposit's confirmations take a while);
-    // a recovery waits on their fee or deposit; a recoverable failure waits on
-    // their Try again
+    // carries it to the account; a recovery waits on their fee or deposit; a
+    // recoverable failure waits on their Try again
     waitSteps: ["deposit", "arrive", "recover", "retry"],
   },
   /** One withdrawal started on this page, from its request to the funds sent. */
@@ -77,9 +76,6 @@ export function isExpected(kind: FailureKind, reason: string): boolean {
     case "permission-refused":
     case "payment-refused":
       return true;
-    case "top-up-failed":
-      // the provider refunded the deposit: its decision, the money is back
-      return reason === "refunded";
     case "quote-failed":
       // the device was offline, or no provider serves the person's region or method
       return /:(offline|no-provider|unrouted)$/.test(reason);
@@ -106,7 +102,6 @@ export const SCREENS = [
   "top-up.cancel",
   "top-up.journey",
   "top-up.settled",
-  "top-up.refund",
   "top-up.recover-deposit",
   // a top-up whose CASH is in People's trap: the fee's confirmation, the token, the deposit
   "top-up.recover-fee",
@@ -122,7 +117,6 @@ export const SCREENS = [
   "withdraw.kyc",
   "withdraw.cancel",
   "withdraw.journey",
-  "withdraw.return-funds",
   "fees",
   "region",
 ] as const;

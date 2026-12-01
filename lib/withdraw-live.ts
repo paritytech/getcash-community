@@ -7,7 +7,7 @@
 import { PaymentRequestErr, PaymentStatusErr } from "@novasamatech/host-api";
 import { deriveEntropy, getHostLocalStorage } from "@parity/product-sdk-host";
 import type { TokenSpec } from "@getsome/core";
-import { deriveKeypair, walletSeedHex } from "@getsome/ephemeral";
+import { deriveKeypair } from "@getsome/ephemeral";
 import {
   chooseCashTransfer,
   chooseRoute,
@@ -95,22 +95,6 @@ export async function withdrawKeyFor(sourceId: string, n: number): Promise<Withd
   );
   const keypair = deriveKeypair(seed);
   return { address: keypair.address, publicKeyHex: toHex(keypair.publicKey) };
-}
-
-export interface WithdrawRefundKey {
-  /** The key on Asset Hub, where a provider's refund lands. */
-  address: string;
-  /** The raw seed a wallet imports for the same account, hex. */
-  secret: string;
-}
-
-/** The withdrawal key re-derived from its record's entropy label, with the wallet-importable
- *  seed. Read on tap, never on load; throws outside a host, where there is no entropy root. */
-export async function revealWithdrawKey(label: string): Promise<WithdrawRefundKey> {
-  const entropy = createHostEntropyPort(hostSafeEntropy(deriveEntropy));
-  const seed = await entropy.deriveSeed(new TextEncoder().encode(label));
-  const keypair = deriveKeypair(seed);
-  return { address: keypair.address, secret: walletSeedHex(seed) };
 }
 
 /** The key's CASH on People at the best block. */
@@ -313,6 +297,12 @@ const PURSE_CHECK_MARGIN_PCT = 0.5;
 /** Room for the price to move while the seller verifies with the provider, percent. */
 const SALE_KYC_MARGIN_PCT = 1;
 
+/** `expected` less `slippagePct` of it, the worker's floor under a quote, and `marginPct` more. */
+function lessFloorAndMargin(expected: bigint, marginPct: number, slippagePct: number): bigint {
+  const keptPct = BigInt(Math.round((100 - slippagePct - marginPct) * 100));
+  return (expected * keptPct) / 10_000n;
+}
+
 /** The least `sale` lands of `expected`, in its token, as the worker will hold it: the program's
  *  floor of `slippagePct` under it on the pool tiers, with `marginPct` more under that; the figure
  *  itself on the PSM tier, whose rate is frozen on the sale. */
@@ -322,10 +312,25 @@ function saleFloor(
   marginPct: number,
   slippagePct: number = DEFAULT_WITHDRAW_SLIPPAGE_PCT,
 ): bigint {
-  if (sale.tier === "psm") return expected;
-  const keptPct = BigInt(Math.round((100 - slippagePct - marginPct) * 100));
-  return (expected * keptPct) / 10_000n;
+  return sale.tier === "psm" ? expected : lessFloorAndMargin(expected, marginPct, slippagePct);
 }
+
+/** The least a direct withdrawal's destination may receive of the `expected` its user confirmed,
+ *  in the landing asset, which the hand-off holds the worker to: the worker's floor and the
+ *  purse check's margin under the figure. On every tier, the PSM and dotUSD ones too: none sells
+ *  at a frozen price all the way, since the fee swap on People takes more CASH as its price
+ *  moves. */
+export const directMinLanding = (expected: bigint): bigint =>
+  lessFloorAndMargin(expected, PURSE_CHECK_MARGIN_PCT, DEFAULT_WITHDRAW_SLIPPAGE_PCT);
+
+/** Whether a direct withdrawal priced again at `expected` through `sale` still lands the
+ *  `minLanding` its user was shown, as the worker judges it before it spends anything: on the
+ *  least it holds `expected` to (`saleFloor`), not on the estimate itself. */
+export const directFundable = (
+  expected: bigint,
+  sale: ConversionRoute,
+  minLanding: bigint,
+): boolean => saleFloor(expected, sale, 0) >= minLanding;
 
 /** What `sale` lands of `amount` CASH today in its token, as the worker will size it, the fees it
  *  takes first and the Asset Hub it was read on; null when the fees take the whole amount. The
@@ -485,6 +490,8 @@ export function withdrawHandoff(args: {
   landingHex: string;
   rail: WithdrawalHandoffPayload["rail"];
   sale: ConversionRoute;
+  /** A direct withdrawal's `directMinLanding`. */
+  minLanding?: bigint;
   paymentExpiresAt: number;
   channel?: WithdrawalChannel;
   meld?: WithdrawalHandoffPayload["meld"];
@@ -492,6 +499,7 @@ export function withdrawHandoff(args: {
   return {
     ...(args.channel === undefined ? {} : { channel: args.channel }),
     ...(args.meld === undefined ? {} : { meld: args.meld }),
+    ...(args.minLanding === undefined ? {} : { minLanding: args.minLanding.toString() }),
     label: withdrawEntropyLabel(args.sourceId, args.n),
     keyAddress: args.key.address,
     keyPublicKeyHex: args.key.publicKeyHex,
@@ -542,17 +550,22 @@ export function cancelWithdrawJob(worker: WorkerLike, sessionId: string): Promis
   return worker.call("cancelWithdraw", { sessionId });
 }
 
-/** Dev builds only: tells the worker to take a withdrawal's swap as delivered. On a test network
- *  the provider's channel is real but cannot be paid, so the walk ends here by hand. */
+/** Dev builds only: tells the worker to take a withdrawal's sale as delivered. On a test network
+ *  the provider never pays out, so the walk ends here by hand. */
 export function skipWithdrawRail(worker: WorkerLike, sessionId: string): Promise<unknown> {
   return worker.call("skipWithdrawRail", { sessionId });
 }
 
 /** Tells the worker to sell a held withdrawal's CASH on the pool instead of redeeming it: the
- *  job's exit changes and the job is re-armed; its sale stays as the hand-off froze it. The worker
- *  refuses a job that is not held. */
-export function switchWithdrawToPool(worker: WorkerLike, sessionId: string): Promise<unknown> {
-  return worker.call("switchWithdrawToPool", { sessionId });
+ *  job's exit changes and the job is re-armed; its sale stays as the hand-off froze it, and the
+ *  pool is held to `minLanding`, the least it may land, while the hand-off keeps its own. The
+ *  worker refuses a job that is not held. */
+export function switchWithdrawToPool(
+  worker: WorkerLike,
+  sessionId: string,
+  minLanding: bigint,
+): Promise<unknown> {
+  return worker.call("switchWithdrawToPool", { sessionId, minLanding: minLanding.toString() });
 }
 
 /** Nudges the worker into a pass over its withdrawals. A run has stalled between wakes while the

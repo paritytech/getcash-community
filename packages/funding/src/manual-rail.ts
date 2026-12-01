@@ -1,16 +1,15 @@
-// A ChainflipRail stand-in for networks Chainflip cannot reach: the user sends the rail's token
-// directly to the ephemeral's Asset Hub address. The quote is the target rounded up to the token's
-// second decimal and the status poll stays 'waiting'; the funding pipeline and the session's
-// funded-gate own progress.
+// The rail for a direct deposit on Asset Hub: the user sends the rail's token straight to the
+// ephemeral's Asset Hub address. The quote is the target rounded up to the token's second decimal
+// and the status poll stays 'waiting'; the funding pipeline and the session's funded-gate own
+// progress.
 
 import {
   TOKENS,
-  type ChainflipRail,
   type DepositChannel,
+  type FundingRail,
   type OpenChannelArgs,
   type Quote,
   type ReverseQuoteInput,
-  type SourceAvailability,
   type SourceDescriptor,
   type SourceId,
   type SwapStatusResult,
@@ -48,7 +47,7 @@ export const manualDepositOf = (sourceId: ManualSourceId): DepositAsset =>
 
 /** The name a direct token goes by on the deposit screen: the rails' name for it, so the native
  *  is named after its Polkadot counterpart. */
-export const directAssetName = (token: TokenSpec): string => token.chainflipAsset ?? token.symbol;
+export const directAssetName = (token: TokenSpec): string => token.railAsset ?? token.symbol;
 
 /** Ceil-normalizes the target to the token's base units. */
 function toBaseUnits(target: { amount: bigint; decimals: number }, decimals: number): bigint {
@@ -70,7 +69,7 @@ export interface ManualRailOptions {
   now?: () => number;
 }
 
-export function createManualRail(opts: ManualRailOptions = {}): ChainflipRail {
+export function createManualRail(opts: ManualRailOptions = {}): FundingRail {
   const expiry = opts.depositExpiryMs ?? 86_400_000;
   const now = opts.now ?? Date.now;
   const token = opts.token ?? TOKENS.PAS;
@@ -113,9 +112,6 @@ export function createManualRail(opts: ManualRailOptions = {}): ChainflipRail {
     async getStatus(): Promise<SwapStatusResult> {
       // No swap to track; arrival is detected by the funding pipeline / funded-gate.
       return { status: "waiting" };
-    },
-    async probeLiquidity(): Promise<SourceAvailability> {
-      return { status: "available" };
     },
     sources(): readonly SourceDescriptor[] {
       return [descriptor];

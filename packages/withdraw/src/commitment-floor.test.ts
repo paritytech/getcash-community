@@ -1,8 +1,11 @@
-// A sale that promised its provider an exact figure is held to it before anything is signed: a
-// floor below what the payment needs is refused, and nothing on People is asked.
+// A withdrawal held to a minimum, the figure a sale promised its provider or the least a direct
+// one's user confirmed, is held to it before anything is signed: CASH that cannot land it is
+// refused, and nothing on People is asked.
 
 import { describe, expect, it } from "vitest";
+import type { ConversionRoute } from "@getsome/funding";
 import { CommitmentUnfundableError, sizeXcm, type SizeXcmInput } from "./fees";
+import { psmRedeemOut } from "./program";
 
 const QUOTED = 25_000_000_000n;
 
@@ -25,7 +28,7 @@ const untouchable = new Proxy(
   },
 ) as unknown as SizeXcmInput["peopleApi"];
 
-const input = (minLanding?: bigint): SizeXcmInput => ({
+const input = (minLanding?: bigint, sale: ConversionRoute = { tier: "pool" }): SizeXcmInput => ({
   peopleApi: untouchable,
   assetHubApi,
   key: { address: "5Key", publicKeyHex: `0x${"11".repeat(32)}` },
@@ -34,7 +37,7 @@ const input = (minLanding?: bigint): SizeXcmInput => ({
   destinationHex: `0x${"11".repeat(32)}`,
   assetHubParaId: 1500,
   peopleParaId: 1004,
-  sale: { tier: "pool" },
+  sale,
   slippagePct: 5,
   transfer: "teleport",
   ...(minLanding === undefined ? {} : { minLanding }),
@@ -53,5 +56,20 @@ describe("the sale's floor against a promised payment", () => {
     const floor = (QUOTED * 95n) / 100n;
     await expect(sizeXcm(input(floor))).rejects.toThrow(/People was asked/);
     await expect(sizeXcm(input())).rejects.toThrow(/People was asked/);
+  });
+
+  it("holds the tiers that sell nothing in the XCM to what their CASH can land", async () => {
+    // dotUSD lands the CASH itself, less the 1% Asset Hub's fee may take; the PSM's exit redeems
+    // it at the frozen rate at most.
+    const psm: ConversionRoute = { tier: "psm", external: "USDT", feeRate: 5_000 };
+    for (const [sale, landing] of [
+      [{ tier: "dotusd" }, 99_000_000n],
+      [psm, psmRedeemOut(100_000_000n, 5_000)],
+    ] as const) {
+      const error = await sizeXcm(input(landing + 1n, sale)).catch((e: unknown) => e);
+      expect(error, sale.tier).toBeInstanceOf(CommitmentUnfundableError);
+      expect(error, sale.tier).toMatchObject({ floor: landing, needed: landing + 1n });
+      await expect(sizeXcm(input(landing, sale))).rejects.toThrow(/People was asked/);
+    }
   });
 });

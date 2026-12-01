@@ -1,10 +1,12 @@
 // The worker's intake of a withdrawal hand-off: the sale it names is kept on the job as the
 // surface froze it, and a hand-off without one, or with a psm route missing its fee rate, is
-// refused before anything is stored. The user's switch to the pool changes a held job's exit and
-// nothing else. And its clock: a job waiting for PSM room is off it.
+// refused before anything is stored, as is a direct one that does not say the least its
+// destination may receive. The user's switch to the pool changes a held job's exit and that
+// minimum, and nothing else. And its clock: a job waiting for PSM room is off it.
 
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { deriveKeypairWithSecret } from "@getsome/ephemeral";
+import { DEFAULT_WITHDRAW_SLIPPAGE_PCT } from "@getsome/withdraw";
 
 const mocks = vi.hoisted(() => ({ stored: new Map<string, unknown>() }));
 
@@ -19,7 +21,7 @@ vi.mock("../worker/src/host.js", () => ({
     },
   }),
 }));
-vi.mock("../worker/src/providers.js", () => ({ railFor: vi.fn(), payRail: vi.fn() }));
+vi.mock("../worker/src/providers.js", () => ({ railFor: vi.fn() }));
 vi.mock("@polkadot-api/descriptors", () => ({
   paseo_next_v2: { fake: "asset-hub" },
   paseo_people_next: { fake: "people" },
@@ -48,12 +50,13 @@ const handoff = (sale: Record<string, unknown>) => ({
   },
   landingHex: hash32(0xaa),
   rail: "direct",
+  minLanding: "20000000",
   assetHubGenesis: hash32(0x11),
   peopleGenesis: hash32(0x22),
   peopleParaId: 1004,
   assetHubParaId: 1000,
   poolAccount: "5Pool",
-  slippagePct: 5,
+  slippagePct: DEFAULT_WITHDRAW_SLIPPAGE_PCT,
   paymentExpiresAt: Date.now() + 3_600_000,
   ...sale,
 });
@@ -86,7 +89,7 @@ const convertingJob = (sessionId: string, waitingSince: number | null): StoredJo
     waitingSince,
     workedMs: RUN_TIMEOUT_MS,
   },
-  leg: { handoff: null, paid: false, sweep: { attempts: 0, rejections: 0 }, reading: null },
+  leg: { handoff: null, paid: false, reading: null },
   txs: [],
 });
 
@@ -106,7 +109,35 @@ describe("the worker's intake of a withdrawal", () => {
       JSON.stringify(handoff({ tier: "pool", external: "USDC" })),
     );
     expect(answer).toMatchObject({ sessionId: "s-1", phase: "starting" });
-    expect(storedJobs()["s-1"]).toMatchObject({ tier: "pool", external: "USDC", rail: "direct" });
+    expect(storedJobs()["s-1"]).toMatchObject({
+      tier: "pool",
+      external: "USDC",
+      rail: "direct",
+      minLanding: "20000000",
+    });
+  });
+
+  it("refuses a direct hand-off that does not say the least its destination may receive, storing nothing", async () => {
+    const engine = await freshEngine();
+    for (const minLanding of [undefined, "0", "1.5", "-1"]) {
+      expect(
+        await engine.startWithdraw(JSON.stringify({ ...handoff({ tier: "pool" }), minLanding })),
+      ).toMatchObject({
+        error: "invalid",
+        reason: expect.stringMatching(/least its destination may receive/),
+      });
+    }
+    expect(storedJobs()).toEqual({});
+  });
+
+  it("refuses a hand-off whose slippage is not a number above 0, or is more than the app's own, storing nothing", async () => {
+    const engine = await freshEngine();
+    for (const slippagePct of [undefined, 0, "1", DEFAULT_WITHDRAW_SLIPPAGE_PCT + 0.01]) {
+      expect(
+        await engine.startWithdraw(JSON.stringify({ ...handoff({ tier: "pool" }), slippagePct })),
+      ).toMatchObject({ error: "invalid", reason: expect.stringMatching(/slippagePct/) });
+    }
+    expect(storedJobs()).toEqual({});
   });
 
   it("keeps a psm sale with the fee rate the surface was quoted", async () => {
@@ -156,10 +187,12 @@ describe("the worker's switch of a held withdrawal to the pool", () => {
     vi.useRealTimers();
   });
 
-  it("sets a held job's exit to the pool and re-arms it, keeping its sale", async () => {
+  it("sets a held job's exit to the pool and re-arms it, keeping its sale and its minimum beside the pool's", async () => {
     mocks.stored.set(WITHDRAW_KEY, { "s-1": heldJob() });
     const engine = await freshEngine();
-    const answer = await engine.switchWithdrawToPool(JSON.stringify({ sessionId: "s-1" }));
+    const answer = await engine.switchWithdrawToPool(
+      JSON.stringify({ sessionId: "s-1", minLanding: "19000000" }),
+    );
     expect(answer).toMatchObject({
       sessionId: "s-1",
       phase: "starting",
@@ -173,12 +206,30 @@ describe("the worker's switch of a held withdrawal to the pool", () => {
       tier: "psm",
       external: "USDT",
       feeRate: 5_000,
+      minLanding: "20000000",
+      poolMinLanding: "19000000",
       phase: "starting",
       armedAt: NOW,
       state: { exit: "pool", submitted: true, psmRefusals: 0, waitingSince: null, workedMs: 0 },
     });
     expect(job.failure).toBeUndefined();
     expect(job.lastError).toBeUndefined();
+  });
+
+  it("refuses a switch that does not say the least the pool may land, changing nothing", async () => {
+    mocks.stored.set(WITHDRAW_KEY, { "s-1": heldJob() });
+    const engine = await freshEngine();
+    for (const minLanding of [undefined, "0"]) {
+      expect(
+        await engine.switchWithdrawToPool(JSON.stringify({ sessionId: "s-1", minLanding })),
+      ).toMatchObject({ error: "invalid", reason: expect.stringMatching(/least the destination/) });
+    }
+    expect(storedJobs()["s-1"]).toMatchObject({
+      phase: "failed",
+      failure: "held",
+      minLanding: "20000000",
+    });
+    expect((storedJobs()["s-1"]!.state as Record<string, unknown>).exit).toBeUndefined();
   });
 
   it("refuses a job that is not held, changing nothing", async () => {
@@ -238,18 +289,19 @@ describe("the worker's clock on a withdrawal waiting for PSM room", () => {
     vi.useRealTimers();
   });
 
-  it("neither counts worked time nor times out a waiting job, where the same job on the clock times out", async () => {
+  it("neither counts worked time nor times out a waiting job, nor holds it past the wait's bound on a tick that read nothing, where the same job on the clock times out", async () => {
     // No chain is reachable here: the tick's read fails and is contained as a transient, and the
     // worked time is counted before it and judged after it, as on every pass.
+    const waitingSince = NOW - RUN_TIMEOUT_MS - 1;
     mocks.stored.set(WITHDRAW_KEY, {
-      waiting: convertingJob("waiting", NOW - 30_000),
+      waiting: { ...convertingJob("waiting", waitingSince), phase: "redeem" },
       clocked: convertingJob("clocked", null),
     });
     const engine = await freshEngine();
     await engine.tickAllWithdraw();
     expect(storedJobs()["waiting"]).toMatchObject({
-      phase: "convert",
-      state: { workedMs: RUN_TIMEOUT_MS, waitingSince: NOW - 30_000 },
+      phase: "redeem",
+      state: { workedMs: RUN_TIMEOUT_MS, waitingSince },
     });
     expect(storedJobs()["waiting"]!.failure).toBeUndefined();
     expect(storedJobs()["clocked"]).toMatchObject({

@@ -16,6 +16,7 @@ import { sellTokenOf } from "../../funding/requests/transitions/withdrawal";
 import { TIMELINE_CADENCE_MS } from "../../funding/timeline/timelines";
 import { useRequestsStore } from "../../stores/requests";
 import { formatWhenShort } from "../../utils/journey";
+import type { LandingFigure } from "../../withdraw/offers";
 import { receivedText, withdrawalJourneyRows } from "../../withdraw/timeline/journey-rows";
 import { WITHDRAWAL_TIMELINE } from "../../withdraw/timeline/spec";
 import FundingTimeline from "../funding/timeline/FundingTimeline.vue";
@@ -34,15 +35,15 @@ const props = defineProps<{
   busy: boolean;
   /** The route still holds the quote behind the receive row, so the row can open its fees. */
   feesAvailable?: boolean;
-  /** What the pool would land for a held withdrawal, formatted; null until quoted. */
-  poolFigure?: string | null;
+  /** What the pool would land for a held withdrawal, and the least of it the switch is held to;
+   *  null until quoted. */
+  poolFigure?: LandingFigure | null;
 }>();
 const emit = defineEmits<{
   cancel: [];
   retry: [];
   pool: [];
   close: [];
-  "return-funds": [];
   fees: [];
 }>();
 const requests = useRequestsStore();
@@ -79,22 +80,17 @@ const rows = computed(() =>
 const received = computed(() => receivedText(props.record));
 const copyable = computed(() => rows.value.some((row) => row.copy !== undefined));
 
-/** What a sale left over once the provider was paid, and where it is. A sale that ended unpaid
- *  sends everything back, which its failure already says, so only the arrival is added. A way
- *  home that failed past the worker's retries says so, for support. */
+/** What a sale left over once the provider was paid, and where it is. A withdrawal that ended
+ *  with its funds still on the key, a sale unpaid or a crypto one short of its minimum, sends
+ *  everything back, which its failure already says, so only the arrival is added. A way home
+ *  that failed past the worker's retries says so, for support. */
 const residueNote = computed(() => {
   const residue = props.record.residue;
   if (residue === undefined) return null;
   if (residue.stuck === true) {
     return "What was left could not come back to your balance on its own.";
   }
-  const sale = props.record.sale;
-  if (sale === undefined) return null;
-  // In the token the sale sold, shown to the sale's decimals; a remainder below them is not worth
-  // a line.
-  const token = sellTokenOf(sale);
-  const shown = residue.amount === undefined ? 0n : sellAmountOf(BigInt(residue.amount), token);
-  const amount = shown === 0n ? null : `${formatBaseUnits(token, shown)} ${token.symbol}`;
+  const amount = leftOver(residue);
   if (!residue.returning) {
     return amount === null
       ? null
@@ -108,13 +104,24 @@ const residueNote = computed(() => {
     : `The ${amount} left over is on its way back to your balance.`;
 });
 
-/** The way on from an ending: the refund guide, a retry, or nothing more than closing. */
+/** What a sale left over, in the token it sold, shown to the sale's decimals; null for a
+ *  remainder below them, not worth a line, and for a crypto withdrawal, which sells to no one. */
+function leftOver(residue: NonNullable<WithdrawalRecord["residue"]>): string | null {
+  const sale = props.record.sale;
+  if (sale === undefined || residue.amount === undefined) return null;
+  const token = sellTokenOf(sale);
+  const shown = sellAmountOf(BigInt(residue.amount), token);
+  return shown === 0n ? null : `${formatBaseUnits(token, shown)} ${token.symbol}`;
+}
+
+/** The way on from an ending: a retry, or nothing more than closing. */
 const action = computed(() => timeline.value.failure?.action ?? null);
 /** The design's word on a sale that ended for good: the seller starts another from the quote. */
 const closeLabel = computed(() =>
   action.value === "close" && props.record.route !== "crypto" ? "Start over" : "Close",
 );
-/** The pool is offered only where waiting cannot help: the PSM refused with room for the redeem. */
+/** The pool is offered from a hold alone: the PSM refused the redeem, or had no room for it for
+ *  as long as the worker waits. */
 const canSwitchToPool = computed(
   () => action.value === "try-again" && props.record.failure?.kind === "held",
 );
@@ -205,10 +212,7 @@ const canCancel = computed(
         <CashText :text="residueNote" />
       </p>
 
-      <PillButton v-if="action === 'return-funds'" class="mt-auto" @click="emit('return-funds')">
-        Return funds
-      </PillButton>
-      <div v-else-if="action === 'try-again'" class="mt-auto flex flex-col gap-3">
+      <div v-if="action === 'try-again'" class="mt-auto flex flex-col gap-3">
         <PillButton :disabled="busy" @click="emit('retry')">Try again</PillButton>
         <PillButton
           v-if="canSwitchToPool"
@@ -216,8 +220,11 @@ const canCancel = computed(
           :disabled="busy || !poolFigure"
           @click="emit('pool')"
         >
-          Sell on the pool{{ poolFigure ? ` for about ${poolFigure}` : "" }}
+          Sell on the pool{{ poolFigure ? ` for about ${poolFigure.receive}` : "" }}
         </PillButton>
+        <p v-if="canSwitchToPool && poolFigure" class="text-center text-body-s text-fg-secondary">
+          The pool sends at least {{ poolFigure.atLeast }}, or nothing is sold.
+        </p>
       </div>
       <!-- Cancel and retry never show together: cancel is for an unpaid request, retry for a
            failed one. -->

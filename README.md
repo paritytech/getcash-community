@@ -72,8 +72,7 @@ instead, which is enough for UI work but cannot be recovered across devices.
 
 The rail delivers funds to the ephemeral's address. The worker re-derives the same key to
 spend them. When the claim completes, the next request moves to a new trade number and a new
-account. Rails with a refund leg get a second per-request key on the source chain, derived
-the same way, so a refund never needs a typed address.
+account.
 
 ### The withdrawal
 
@@ -101,12 +100,16 @@ PAS that travelled sold for CASH, and the key signs one more transaction there, 
 `Utility.batch_all` of `Psm.redeem` and `Assets.transfer_all` of the USDT to the destination, or
 the redeem alone for a provider, its fee paid in CASH. `batch_all` reverts whole on a refusal, and
 the dry run before it names the PSM's own error. When the PSM has no room for the redeem the
-worker waits on Asset Hub, spending nothing, off its run clock and without bound, and the journey
-shows its ordinary status; room comes back with every mint. A refusal that waiting cannot clear,
-the pair paused three times over, or once the fee moved past the quoted rate or an amount the
-pallet will not take, holds the withdrawal with the CASH safe on the key. The journey then offers
-"Try again", which starts the count over, and "Sell on the pool", one swap from CASH through PAS
-to USDT paid to the same destination; the worker never takes the pool by itself.
+worker waits on Asset Hub, spending nothing, off its run clock, and the journey says it is
+waiting; room comes back with every mint. A sale's wait ends with its order's deadline; a
+withdrawal to an address that has waited fifteen minutes is held. A refusal that waiting cannot
+clear, the pair paused three times over, or once the fee moved past the quoted rate or an amount
+the pallet will not take, holds the withdrawal too, with the CASH safe on the key. The journey then
+offers "Try again", which starts the count and the wait over, and "Sell on the pool", one swap
+from CASH through PAS to USDT paid to the same destination; the worker never takes the pool by
+itself. The pool is priced again at the tap, and the page shows the new figure instead of switching
+when the least it had shown no longer holds; a pool sale that cannot land that least sells nothing,
+and the withdrawal is held again with the PSM as its exit.
 Arrival is a balance read at the head, like every other read in the engine: the destination's
 balance in the landing token is read just before the XCM leaves, and the run is done once it has
 grown by what the Asset Hub dry run said would land. On the PSM tier the exit, the redeem or the
@@ -155,17 +158,15 @@ key whose chain state contradicts the payment stops the job for a person.
 ### Rails as packages
 
 `@getsome/core` owns the session state machine and defines the ports it needs. The rail port
-(`ChainflipRail` in `packages/core/src/ports.ts`) is the contract a funding source has to
+(`FundingRail` in `packages/core/src/ports.ts`) is the contract a funding source has to
 meet: reverse-quote a target amount, open a deposit channel to the ephemeral, report status,
-probe liquidity, and list its sources. Two packages implement it, and one source needs none:
+and list its sources. Two rails implement it:
 
-- `@getsome/chainflip` for swaps from other networks, over the Chainflip SDK. The top-up offers
-  none of its sources.
 - `@getsome/meld` for card and bank sources, over a Meld adapter service. Meld delivers the
   route's deposit asset to the ephemeral; from there the flow is identical to a crypto deposit.
 - Polkadot directly, the crypto top-up: the buyer sends DOT, dotUSD, USDT or USDC from any wallet
-  to the ephemeral on Asset Hub. `createManualRail` in `@getsome/funding` stands in for the rail
-  port, one source id per token, and the deposit screen shows the account as a QR at once.
+  to the ephemeral on Asset Hub. `createManualRail` in `@getsome/funding` is the rail, one source
+  id per token, and the deposit screen shows the account as a QR at once.
 
 The core session does not know which rail it is running. The surface picks one per route.
 
@@ -179,7 +180,7 @@ session, the worker, and the history need no change.
 ### Ports and wirings
 
 Everything the engine touches outside its own code comes in through a small set of ports:
-`ChainPort` (balances, submit, sweep), `StorageAdapter`, `EntropyPort`, and the rail. Two
+`ChainPort` (balances, submit), `StorageAdapter`, `EntropyPort`, and the rail. Two
 packages wire them:
 
 - `@getsome/host` for running inside a Polkadot App host: storage, entropy, and chain
@@ -207,10 +208,9 @@ brand/        the product icon used in the bulletin manifest
 | Package              | Role                                                             |
 | -------------------- | ---------------------------------------------------------------- |
 | `@getsome/core`      | session state machine, flow store, re-entry logic, port types    |
-| `@getsome/ephemeral` | seed to keypair derivation, handoff secret encoding, refund keys |
+| `@getsome/ephemeral` | seed to keypair derivation, handoff secret encoding              |
 | `@getsome/funding`   | the funding program the worker runs on Asset Hub                 |
 | `@getsome/withdraw`  | withdrawal legs: swap and XCM on People, the redeem on Asset Hub |
-| `@getsome/chainflip` | crypto rail over the Chainflip SDK                               |
 | `@getsome/meld`      | card and bank rail over the Meld adapter                         |
 | `@getsome/people`    | People chain port: CASH balances and the handoff submit          |
 | `@getsome/host`      | port wiring for the Polkadot App host                            |
