@@ -223,7 +223,7 @@ const canCancel = computed(
           Sell on the pool{{ poolFigure ? ` for about ${poolFigure.receive}` : "" }}
         </PillButton>
         <p v-if="canSwitchToPool && poolFigure" class="text-center text-body-s text-fg-secondary">
-          The pool sends at least {{ poolFigure.atLeast }}, or your funds come back to your balance.
+          The pool sends at least {{ poolFigure.atLeast }}, or nothing is sold.
         </p>
       </div>
       <!-- Cancel and retry never show together: cancel is for an unpaid request, retry for a

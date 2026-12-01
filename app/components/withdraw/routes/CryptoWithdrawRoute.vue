@@ -78,6 +78,7 @@ const starting = ref(false);
 const startError = ref<string | null>(null);
 const busy = ref(false);
 const notice = ref<string | null>(null);
+const ESTIMATE_CHANGED = "The estimate has changed. Review it and confirm again.";
 /** What the pool would land for a held withdrawal, and the least of it the switch holds the
  *  worker to; null until quoted. */
 const poolFigure = ref<LandingFigure | null>(null);
@@ -271,7 +272,7 @@ async function confirm() {
       startError.value =
         fresh.figure === null
           ? "The estimate is not available right now. Try again in a moment."
-          : "The estimate has changed. Review it and confirm again.";
+          : ESTIMATE_CHANGED;
       return;
     }
     const outcome = await withdrawal.start({
@@ -337,14 +338,30 @@ const retry = () =>
     return withdrawal.retry(ref);
   }, "The withdrawal could not be restarted. Try again in a moment.");
 
+/** The pool's figure for a held withdrawal at today's prices; null when it cannot be priced. */
+const quotePool = (ref: RequestRef): Promise<LandingFigure | null> =>
+  withdrawal.poolFigure(ref).catch((error: unknown) => {
+    devLog("withdraw", "pool estimate unavailable", error, "warn");
+    return null;
+  });
+
 const switchToPool = () => {
   // The switch is held to the least of the figure on screen, so it waits for one.
   const shown = poolFigure.value;
   if (shown === null) return;
-  return act(
-    (ref) => withdrawal.switchToPool(ref, shown),
-    "The withdrawal could not be moved to the pool. Try again in a moment.",
-  );
+  return act(async (ref) => {
+    // The figure on screen may be minutes old, so the pool is priced again: nothing is sent for a
+    // minimum the worker would already refuse, and the user decides on the figure as it is now.
+    const fresh = await quotePool(ref);
+    if (fresh === null) return false;
+    const live = await import("~~/lib/withdraw-live");
+    if (!live.directFundable(fresh.expected, { tier: "pool" }, shown.minLanding)) {
+      poolFigure.value = fresh;
+      notice.value = ESTIMATE_CHANGED;
+      return true;
+    }
+    return withdrawal.switchToPool(ref, shown);
+  }, "The withdrawal could not be moved to the pool. Try again in a moment.");
 };
 
 // A record that moves clears the line about the last action.
@@ -369,15 +386,10 @@ watch(
     poolFigure.value = null;
     const held = record.value;
     if (key === null || held === null) return;
-    void withdrawal
-      .poolFigure(held.ref)
-      .then((figure) => {
-        // An answer that lands after the record moved on is for nobody.
-        if (heldKey.value === key) poolFigure.value = figure;
-      })
-      .catch((error: unknown) => {
-        devLog("withdraw", "pool estimate unavailable", error, "warn");
-      });
+    void quotePool(held.ref).then((figure) => {
+      // An answer that lands after the record moved on is for nobody.
+      if (heldKey.value === key) poolFigure.value = figure;
+    });
   },
   { immediate: true },
 );

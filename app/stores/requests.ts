@@ -2176,15 +2176,9 @@ export const useRequestsStore = defineStore("requests", () => {
   }
 
   /** The user's retry, once the worker is re-armed: noted on the record, which moves back into
-   *  the pipeline, and the job poll synced to it. A switch to the pool notes the `minLanding` the
-   *  worker now holds it to. */
-  async function noteWithdrawalRetry(ref: RequestRef, minLanding?: bigint): Promise<true> {
-    await observe(ref, {
-      source: "user",
-      at: requestsNow(),
-      event: "retry",
-      ...(minLanding === undefined ? {} : { minLanding: minLanding.toString() }),
-    });
+   *  the pipeline, and the job poll synced to it. */
+  async function noteWithdrawalRetry(ref: RequestRef): Promise<true> {
+    await observe(ref, { source: "user", at: requestsNow(), event: "retry" });
     syncJobPoll();
     return true;
   }
@@ -2213,9 +2207,9 @@ export const useRequestsStore = defineStore("requests", () => {
 
   /** The user's switch of a withdrawal the PSM will not redeem to the pool: the worker's job sells
    *  the CASH on its Asset Hub account through the pool instead, for the same stable, and is
-   *  re-armed. The hand-off keeps its sale: the CASH left People under it, and the worker refuses
-   *  a changed tier. Its `minLanding` becomes the pool's, the least of the figure the user was
-   *  shown for the switch. Only a `held` failure admits it. */
+   *  re-armed. The hand-off is kept as it is: the CASH left People under its sale, and the worker
+   *  refuses a changed tier. The worker alone holds the pool to `minLanding`, the least of the
+   *  figure the user was shown for the switch. Only a `held` failure admits it. */
   async function switchWithdrawalToPool(ref: RequestRef, minLanding: bigint): Promise<boolean> {
     const record = get(ref);
     if (
@@ -2232,7 +2226,7 @@ export const useRequestsStore = defineStore("requests", () => {
       );
       if (!told) return false;
     }
-    return noteWithdrawalRetry(ref, minLanding);
+    return noteWithdrawalRetry(ref);
   }
 
   // Consecutive "not found" answers per request, on screen or in the background.

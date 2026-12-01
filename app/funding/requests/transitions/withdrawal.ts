@@ -291,8 +291,9 @@ function applyWorker(
         });
       case "held":
         // The PSM refused the redeem three times for a reason waiting cannot clear, or had no
-        // room for it for as long as the worker waits. The CASH is still on the key; a retry
-        // re-arms the worker's count and its wait.
+        // room for it for as long as the worker waits, or the pool chosen instead could not land
+        // its minimum. The CASH is still on the key; a retry re-arms the worker's count and its
+        // wait.
         if (rank < 1) return next;
         return failed(next, at, {
           kind: "held",
@@ -618,12 +619,7 @@ function applyUser(record: WithdrawalRecord, observation: UserObservation): With
       const worker = record.witnesses.worker;
       const step: SendingStep =
         worker?.known && isSendingStep(worker.phase) ? worker.phase : "swap";
-      const { minLanding } = observation;
-      const retried: WithdrawalRecord = {
-        ...rest,
-        status: { kind: "converting", at, step },
-        ...(minLanding === undefined ? {} : { handoff: { ...rest.handoff, minLanding } }),
-      };
+      const retried: WithdrawalRecord = { ...rest, status: { kind: "converting", at, step } };
       if (worker?.known !== true) return retried;
       // The failed attempt's ending is over with the retry; the transactions it filed still stand.
       const { failure: _failure, lastError: _lastError, ...kept } = worker;

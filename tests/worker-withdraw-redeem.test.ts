@@ -155,7 +155,8 @@ const CASH_ID = TOKENS.CASH.assetHubId;
 const USDT_ID = TOKENS.USDT.assetHubId;
 
 /** A PSM-tier withdrawal to a USDT address whose XCM has left People: the CASH is due on the
- *  key's own Asset Hub account, the redeem next, held to `minLanding` USDT at least. */
+ *  key's own Asset Hub account, its exit next, held to `minLanding` USDT at least. The pool's is
+ *  the switch's own, beside a hand-off's that only the redeem can land. */
 function convertingJob(exit?: "psm" | "pool", minLanding = "3000000"): StoredJob {
   return {
     v: 1,
@@ -170,7 +171,7 @@ function convertingJob(exit?: "psm" | "pool", minLanding = "3000000"): StoredJob
     tier: "psm",
     external: "USDT",
     feeRate: 5_000,
-    minLanding,
+    ...(exit === "pool" ? { minLanding: "9000000", poolMinLanding: minLanding } : { minLanding }),
     assetHubGenesis: hash32(0x11),
     peopleGenesis: hash32(0x22),
     peopleParaId: 1004,
@@ -412,19 +413,19 @@ describe("the worker's redeem step", () => {
     });
   });
 
-  it("signs no exit that would land less than the withdrawal is held to, the redeem or the pool's, and ends the job for its key to go home", async () => {
+  it("signs no exit that would land less than it is held to: the redeem ends the job for its key to go home, the pool leaves it held with the exit the PSM's again", async () => {
     // One unit over what each exit pays: the redeem's net, and the pool's floor.
-    for (const [exit, minLanding] of [
-      ["psm", "9946440"],
-      ["pool", "3608709"],
+    for (const [exit, minLanding, failure] of [
+      ["psm", "9946440", "unfundable"],
+      ["pool", "3608709", "held"],
     ] as const) {
       const engine = await engineWith(convertingJob(exit, minLanding));
       await engine.tickAllWithdraw();
       expect(mocks.submits, exit).toEqual([]);
       expect(storedJob(), exit).toMatchObject({
         phase: "failed",
-        failure: "unfundable",
-        state: { redeemSubmitted: false },
+        failure,
+        state: { exit: "psm", redeemSubmitted: false },
       });
     }
   });

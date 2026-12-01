@@ -557,9 +557,9 @@ export function skipWithdrawRail(worker: WorkerLike, sessionId: string): Promise
 }
 
 /** Tells the worker to sell a held withdrawal's CASH on the pool instead of redeeming it: the
- *  job's exit changes and the job is re-armed; its sale stays as the hand-off froze it, and
- *  `minLanding`, the least the pool may land, takes the place of the hand-off's. The worker
- *  refuses a job that is not held. */
+ *  job's exit changes and the job is re-armed; its sale stays as the hand-off froze it, and the
+ *  pool is held to `minLanding`, the least it may land, while the hand-off keeps its own. The
+ *  worker refuses a job that is not held. */
 export function switchWithdrawToPool(
   worker: WorkerLike,
   sessionId: string,

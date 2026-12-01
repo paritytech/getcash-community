@@ -107,7 +107,9 @@ clear, the pair paused three times over, or once the fee moved past the quoted r
 the pallet will not take, holds the withdrawal too, with the CASH safe on the key. The journey then
 offers "Try again", which starts the count and the wait over, and "Sell on the pool", one swap
 from CASH through PAS to USDT paid to the same destination; the worker never takes the pool by
-itself.
+itself. The pool is priced again at the tap, and the page shows the new figure instead of switching
+when the least it had shown no longer holds; a pool sale that cannot land that least sells nothing,
+and the withdrawal is held again with the PSM as its exit.
 Arrival is a balance read at the head, like every other read in the engine: the destination's
 balance in the landing token is read just before the XCM leaves, and the run is done once it has
 grown by what the Asset Hub dry run said would land. On the PSM tier the exit, the redeem or the

@@ -279,7 +279,7 @@ export interface SizeXcmInput {
  * The withdrawal cannot land the least it is held to, in the asset it lands: the payment a sale
  * promised its provider, with its fee and what the key keeps to stay alive, or the least a direct
  * withdrawal's user confirmed. Thrown before anything leaves People, with the CASH still on the
- * key there, beside the PAS its fee swap bought once that ran; on the PSM tier at the exit too,
+ * key there, beside the PAS its fee swap bought once that ran; on the PSM tier at the redeem too,
  * with the CASH on the key's own Asset Hub account; and once a sale missed its floor on Asset Hub
  * and landed nothing, with what its program held on that account. Terminal for the withdrawal:
  * the worker sends the key's funds home.

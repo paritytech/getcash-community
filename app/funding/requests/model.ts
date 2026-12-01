@@ -523,7 +523,8 @@ export type WithdrawalFailureKind =
   | "rejected"
   | "timeout"
   /** The PSM refused the redeem three times with room for it, or had no room for it for as long
-   *  as the worker waits; the CASH is still on the key. */
+   *  as the worker waits, or the pool chosen instead could not land its minimum; the CASH is
+   *  still on the key. */
   | "held"
   | "expired"
   | "unknown"
@@ -600,7 +601,7 @@ export interface WithdrawalHandoffPayload {
   feeRate?: number;
   /** A direct withdrawal only: the least the destination may receive, base units of the asset it
    *  lands, from the figure the user confirmed. The worker refuses the withdrawal rather than
-   *  land less, and the funds go home. A switch to the pool sets the pool's own. */
+   *  land less, and the funds go home. */
   minLanding?: string;
   assetHubGenesis: string;
   peopleGenesis: string;
@@ -861,8 +862,7 @@ export type Observation =
   | { source: "clock"; at: number }
   /** A withdrawal's cancel carries no deadline: `depositExpiresAt` is 0. */
   | { source: "user"; at: number; event: "cancelled"; depositExpiresAt: number }
-  /** A withdrawal's switch to the pool is a retry that carries the pool's `minLanding`. */
-  | { source: "user"; at: number; event: "retry"; minLanding?: string }
+  | { source: "user"; at: number; event: "retry" }
   | { source: "user"; at: number; event: "meld-submitted" }
   | { source: "user"; at: number; event: "deposit-skipped" }
   /** The buyer took the mismatch sheet's offer: the request now asks for what arrived and pays

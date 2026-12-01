@@ -102,8 +102,8 @@ const RESIDUE_CLAIM_ID_OFFSET = 1_000_000;
 const KEPT_ON_FAILURE = new Set(["expired", "cancelled", "unresolved", "too-small"]);
 /** Whether a job's failure ends it with its key going home whole. A sale has one order, so every
  *  failure but the kept ones ends it. A direct withdrawal's other failures wait for its user, who
- *  may send it again or move it to the pool; only one that can no longer land its minimum is
- *  over. */
+ *  may send it again or move it to the pool; only one that can no longer land its hand-off's
+ *  minimum is over. */
 const endsWhole = (record) =>
   record.rail === "meld" ? !KEPT_ON_FAILURE.has(record.failure) : record.failure === "unfundable";
 /** How long a submit whose answer was lost may still land: past its mortality, with room. Until
@@ -127,8 +127,9 @@ const saveJobs = () => store.save();
  *   tier, external?, feeRate?,               // the sale on Asset Hub the surface froze
  *   minLanding?,                             // direct only: the least the destination may
  *                                            // receive, base units of the landing asset, as a
- *                                            // decimal string; the user's switch to the pool
- *                                            // replaces it
+ *                                            // decimal string
+ *   poolMinLanding?,                         // the same for the pool exit, as the user's last
+ *                                            // switch to the pool carried it
  *   channel?,                                // the provider's channel the page opened; for Meld
  *                                            // its `amount` is exactly what the key pays, PAS
  *                                            // or, for a sale of USDT, USDT
@@ -147,8 +148,8 @@ const saveJobs = () => store.save();
  *            redeemAnchor?, redeemCashIn?, redeemBlock?, redeemHash?, workedMs },
  *                                            // the four amounts as decimal strings or null;
  *                                            // exit: where the PSM tier's CASH leaves the key
- *                                            // on Asset Hub, "psm" unless the user chose the
- *                                            // pool from a hold; redeemSubmitted: that exit's
+ *                                            // on Asset Hub, "psm" unless the user's switch
+ *                                            // to the pool stands; redeemSubmitted: that exit's
  *                                            // transaction went out; redeemNonce, redeemAnchor:
  *                                            // the key's Asset Hub nonce it is signed at and the
  *                                            // block it is anchored at, null while none is out;
@@ -449,10 +450,11 @@ export async function startWithdraw(params) {
 /**
  * The user's switch of a held withdrawal to the pool: the CASH the PSM would not redeem leaves
  * the key's Asset Hub account through the pool swap instead, for the same stable. The job keeps
- * its sale, since the CASH has left People under it; only the exit changes, and with it the least
- * the destination may receive: the switch carries the one the user confirmed for the pool, which
- * takes the place of the redeem's. Admitted from a hold alone, where the PSM refused the redeem
- * or had no room for it for too long, and re-armed as a re-sent hand-off would re-arm it.
+ * its sale, since the CASH has left People under it; only the exit changes, and the pool is held
+ * to a minimum of its own, the one the user confirmed for it, kept beside the redeem's. A pool
+ * that cannot land it sells nothing: the tick gives the exit back to the PSM and the job is held
+ * again. Admitted from a hold alone, where the PSM refused the redeem or had no room for it for
+ * too long, and re-armed as a re-sent hand-off would re-arm it.
  */
 export async function switchWithdrawToPool(params) {
   const input = readParams(params);
@@ -476,7 +478,7 @@ export async function switchWithdrawToPool(params) {
       reason: "the switch to the pool needs the least the destination may receive from it",
     };
   }
-  record.minLanding = String(input.minLanding);
+  record.poolMinLanding = String(input.minLanding);
   record.state.exit = "pool";
   rearm(record, Date.now());
   await saveJobs();
@@ -1303,7 +1305,8 @@ async function tickRecord(record, nowMs) {
           transfer,
           // A sale promised its provider an exact figure out of what lands: the sale must cover
           // it, its fee and what the key keeps to stay alive. A direct withdrawal must land the
-          // least its user confirmed. Short of either, nothing more leaves the key.
+          // least its user confirmed, for the exit it leaves by. Short of either, nothing more
+          // leaves the key.
           minLanding:
             record.rail === "meld"
               ? () =>
@@ -1314,7 +1317,8 @@ async function tickRecord(record, nowMs) {
                     asBig(record.channel.amount, 0n),
                     landingToken,
                   )
-              : async () => BigInt(record.minLanding),
+              : async () =>
+                  BigInt(state.exit === "pool" ? record.poolMinLanding : record.minLanding),
           tickTimeoutMs: DEFAULT_WITHDRAW_TICK_TIMEOUT_MS,
           submitTimeoutMs: DEFAULT_WITHDRAW_SUBMIT_TIMEOUT_MS,
           // One anchor on People per tick serves every submit there; the exit on Asset Hub takes
@@ -1428,8 +1432,9 @@ export async function tickAllWithdraw() {
           if (error instanceof WithdrawRejectedError) {
             fail(record, "rejected", error.message);
           } else if (error instanceof WithdrawHeldError) {
-            // The PSM refused the redeem for a reason waiting cannot clear, three times over:
-            // the CASH stays on the key until a re-sent hand-off re-arms the count.
+            // The PSM refused the redeem for a reason waiting cannot clear, three times over, or
+            // the pool the user chose instead cannot land its minimum: the CASH stays on the key
+            // until a re-sent hand-off re-arms the count.
             fail(record, "held", error.message);
           } else if (error instanceof RedeemTooSmallError) {
             // Once the exit's fee and the account's minimum are left behind, the CASH on the key

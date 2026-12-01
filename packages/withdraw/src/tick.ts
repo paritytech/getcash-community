@@ -147,18 +147,21 @@ export class WithdrawRejectedError extends Error {
 
 /** Terminal: the PSM refused the redeem for a reason waiting cannot clear: MAX_PSM_REFUSALS
  *  times with the pair paused or short of room with minting stopped, or once with the fee moved
- *  past the frozen `max_fee` or an amount the pallet will not take. The CASH is still on the key
- *  on Asset Hub, and a resume with a fresh count tries again, or the user's switch sells it on
- *  the pool. */
+ *  past the frozen `max_fee` or an amount the pallet will not take; or the pool the user switched
+ *  to would land under the switch's minimum, and the exit is the PSM's again. The CASH is still
+ *  on the key on Asset Hub, and a resume with a fresh count tries again, or the user's switch
+ *  sells it on the pool. */
 export class WithdrawHeldError extends Error {
   constructor(
     readonly reason: string,
-    readonly kind: PsmRefusalKind = "unavailable",
+    readonly kind: PsmRefusalKind | "under-minimum" = "unavailable",
   ) {
     super(
       kind === "will-not-serve"
         ? `withdrawal held: the PSM will not redeem as quoted: ${reason}`
-        : `withdrawal held: the PSM refused the redeem ${MAX_PSM_REFUSALS} times, last: ${reason}`,
+        : kind === "under-minimum"
+          ? `withdrawal held: ${reason}`
+          : `withdrawal held: the PSM refused the redeem ${MAX_PSM_REFUSALS} times, last: ${reason}`,
     );
     this.name = "WithdrawHeldError";
   }
@@ -214,7 +217,7 @@ export interface WithdrawTickState {
    *  a waiting run off its clock, and bounds the wait from here. */
   waitingSince: number | null;
   /** Where the PSM tier's CASH leaves the key on Asset Hub: the PSM, or the pool once the user
-   *  chose it from a hold. */
+   *  chose it from a hold, until the pool falls short of the minimum it was chosen for. */
   exit: "psm" | "pool";
   /** Set before the redeem or the pool swap is broadcast; holds the run on its landing. */
   redeemSubmitted: boolean;
@@ -287,7 +290,8 @@ export interface WithdrawTickInput {
    *  the fee swap, which may spend all of its cap, and before each sizing: CASH that can no longer
    *  land it is refused with CommitmentUnfundableError (`priceFundableSale`) and nothing more leaves
    *  the key on People. On the PSM tier the exit's net is held to it too, before it leaves the key
-   *  on Asset Hub. */
+   *  on Asset Hub; for the pool exit it is the minimum the user's switch carried, and a pool short
+   *  of it holds the run instead (`exitFromAssetHub`). */
   minLanding?: () => Promise<bigint>;
   tickTimeoutMs: number;
   submitTimeoutMs: number;
@@ -919,7 +923,14 @@ async function exitFromAssetHub(
   // The exit pays the stable: its net is what the withdrawal lands.
   const minLanding = await readMinLanding(input);
   if (minLanding !== undefined && net < minLanding) {
-    throw new CommitmentUnfundableError(net, minLanding);
+    if (state.exit === "psm") throw new CommitmentUnfundableError(net, minLanding);
+    // The pool was the user's choice from a hold, for a figure it no longer lands: nothing is
+    // sold, the exit is the PSM's again and the run is back on that hold.
+    state.exit = "psm";
+    throw new WithdrawHeldError(
+      `the pool would land ${net}, below the ${minLanding} it is held to`,
+      "under-minimum",
+    );
   }
   try {
     await bounded(

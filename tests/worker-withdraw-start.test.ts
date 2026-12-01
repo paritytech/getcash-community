@@ -187,7 +187,7 @@ describe("the worker's switch of a held withdrawal to the pool", () => {
     vi.useRealTimers();
   });
 
-  it("sets a held job's exit to the pool and re-arms it, keeping its sale and taking the pool's minimum", async () => {
+  it("sets a held job's exit to the pool and re-arms it, keeping its sale and its minimum beside the pool's", async () => {
     mocks.stored.set(WITHDRAW_KEY, { "s-1": heldJob() });
     const engine = await freshEngine();
     const answer = await engine.switchWithdrawToPool(
@@ -206,7 +206,8 @@ describe("the worker's switch of a held withdrawal to the pool", () => {
       tier: "psm",
       external: "USDT",
       feeRate: 5_000,
-      minLanding: "19000000",
+      minLanding: "20000000",
+      poolMinLanding: "19000000",
       phase: "starting",
       armedAt: NOW,
       state: { exit: "pool", submitted: true, psmRefusals: 0, waitingSince: null, workedMs: 0 },
