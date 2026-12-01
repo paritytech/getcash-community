@@ -52,16 +52,21 @@ export async function topUp(token: Address, owner: Address, testTarget: bigint =
   if (missingTest > 0n || missingEth > 0n) await fundAccount(token, owner, missingTest, missingEth);
 }
 
-function freshWallet(dep: E2eDeployment, dave: { ss58: string; account: Hex }): DemoWallet {
-  const privateKey = generatePrivateKey();
+function previousKey(): Hex | undefined {
+  if (!existsSync(WALLET_FILE)) return undefined;
+  const key = readWallet().privateKey;
+  return /^0x[0-9a-fA-F]{64}$/.test(key) ? key : undefined;
+}
+
+function freshWallet(dep: E2eDeployment, dave: { ss58: string; account: Hex }, privateKey: Hex = generatePrivateKey()): DemoWallet {
   const ownerAddress = privateKeyToAccount(privateKey).address;
   const depositAddress = predictDepositAddress({ factory: dep.factory, account: dave.account, owner: ownerAddress, creationCode: loadForwarderCreationCode() });
   return { privateKey, ownerAddress, depositAddress, tokenAddress: dep.token, factory: dep.factory, daveSs58: dave.ss58, daveAccount: dave.account, perDepositCapTest: formatUnits(PER_DEPOSIT_CAP, 18) };
 }
 
-// The same wallet as long as the deployment is the same, so MetaMask is set up once per chain.
+// A new deployment keeps the owner's key, so MetaMask imports the account once.
 export async function prepareWallet(dep: E2eDeployment, dave: { ss58: string; account: Hex }): Promise<DemoWallet> {
-  const wallet = existingFor(dep, dave.account) ?? freshWallet(dep, dave);
+  const wallet = existingFor(dep, dave.account) ?? freshWallet(dep, dave, previousKey());
   await topUp(dep.token, wallet.ownerAddress);
   writeWallet(wallet);
   return wallet;

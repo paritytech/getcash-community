@@ -101,8 +101,12 @@ and a deployment that matches the chain are reused, so a restart takes about a m
 
 The demo's wallet (the owner's private key, a local dev key that is never printed) sits next to the deposit address, the
 TEST token address, Dave's SS58 address and the per-deposit fronting cap in `snowbridge-poc/out/wallet.json` with Docker,
-`snowbridge-poc/e2e/data/demo/wallet.json` without, mode 0600. Without Docker it stays the same while the deployment does.
-Every `docker run` deploys on a fresh chain, so the account is imported again; the network stays in MetaMask.
+`snowbridge-poc/e2e/data/demo/wallet.json` without, mode 0600. The deploy keys (local dev keys) sit in `out/keys.env`
+with Docker, `snowbridge-poc/e2e/.env.local` without, also mode 0600. A new run on a fresh chain deploys with the same
+keys, so every address stays the same: the contracts, the deposit address and the MetaMask account. MetaMask is set up
+once. Before the first send of a new run, clear MetaMask's activity data (Settings > Advanced > Clear activity tab data),
+or it keeps the old chain's nonce and the transaction stays pending. Delete `out/keys.env` and `out/wallet.json` to start
+over with fresh keys.
 
 **MetaMask**
 

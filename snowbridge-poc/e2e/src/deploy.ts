@@ -1,7 +1,7 @@
 import { spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
-import { encodeFunctionData, getAddress, getContractAddress, parseAbi, type Abi, type Address, type Hex } from "viem";
+import { encodeFunctionData, getAddress, getContractAddress, keccak256, parseAbi, stringToHex, type Abi, type Address, type Hex } from "viem";
 import { connect, devKeyring } from "../../assethub/src/chain";
 import { ETHEREUM_CHAIN_ID } from "../../assethub/src/constants";
 import type { Deployment as PoolDeployment } from "../../assethub/src/deployment";
@@ -9,19 +9,20 @@ import { deployerClient, snowbridgeContracts } from "../../assethub/src/ethereum
 import { quoteDelivery } from "../../assethub/src/fees";
 import { ethereumSenderAccount, reviveAddress } from "../../assethub/src/location";
 import { assembleClaimer, assembleXcm, type Template } from "../../assethub/src/template";
-import { chain, publicClient, sendEth, walletFor } from "./chains";
+import { chain, freeBalance, publicClient, sendEth, walletFor } from "./chains";
 import {
   ASSETHUB_DEPLOYMENT_FILE,
   ASSETHUB_DIR,
   ASSET_HUB_WS,
   DEFAULTS,
   DEPLOYMENT_FILE,
+  ENV_LOCAL,
   ETHEREUM_RPC,
   ETH_DIR,
   POOL_ARTIFACT,
 } from "./config";
 import type { E2eDeployment } from "./deployment";
-import { generateKeys, identities, writeKeys } from "./keys";
+import { generateKeys, identities, readKeys, writeKeys, type Keys } from "./keys";
 import { checkPoolImmutables } from "./poolCheck";
 import { callWithRetry, signWithRetry } from "./substrate";
 import { fundTestOnAssetHub } from "./testToken";
@@ -32,6 +33,17 @@ const erc20Abi = parseAbi(["function approve(address spender, uint256 value) ret
 
 const step = (text: string) => console.log(`\n== ${text}`);
 const hex32 = (hex: Hex) => hex.toLowerCase() as Hex;
+// A CREATE2 salt makes the pool's address independent of how many transactions //Alice sent before.
+const POOL_SALT = keccak256(stringToHex("getcash snowbridge poc pool"));
+
+// The last deploy's keys while this chain has never funded them: same keys on a fresh chain, same contract addresses.
+async function keysNewToThisChain(api: Awaited<ReturnType<typeof connect>>): Promise<Keys | undefined> {
+  if (!existsSync(ENV_LOCAL)) return undefined;
+  const keys = readKeys();
+  const who = identities(keys);
+  const [ether, wnd] = await Promise.all([publicClient.getBalance({ address: who.admin.address }), freeBalance(api, who.payer.ss58)]);
+  return ether === 0n && wnd === 0n ? keys : undefined;
+}
 
 // Runs a child process with its output captured; the command line is never echoed because it may carry a key.
 function run(command: string, args: string[], options: { cwd?: string; env?: Record<string, string> } = {}): string {
@@ -69,10 +81,15 @@ async function main() {
     if ((await publicClient.getChainId()) !== Number(ETHEREUM_CHAIN_ID)) throw new Error("the Ethereum node has another chain id than the stack's");
     if (((await publicClient.getCode({ address: gateway })) ?? "0x") === "0x") throw new Error(`no contract at the Gateway ${gateway}`);
 
-    step("fresh keys");
-    const keys = generateKeys();
-    const keyBackup = writeKeys(keys);
-    if (keyBackup) console.log(`  the previous keys are kept in ${keyBackup}`);
+    step("keys");
+    const kept = await keysNewToThisChain(api);
+    const keys = kept ?? generateKeys();
+    if (kept) console.log(`  the keys in ${ENV_LOCAL} are new to this chain, keeping them (same addresses as before)`);
+    else {
+      const keyBackup = writeKeys(keys);
+      console.log("  fresh keys");
+      if (keyBackup) console.log(`  the previous keys are kept in ${keyBackup}`);
+    }
     const who = identities(keys);
     const alice = devKeyring("//Alice");
     console.log(`  trigger ${who.trigger.address}, guardian ${who.guardian.address}, admin ${who.admin.address}`);
@@ -108,7 +125,7 @@ async function main() {
     console.log(`  ${DEFAULTS.wndFunding.router} planck, block ${funded.blockHash}`);
 
     step("deploy the pool on Asset Hub");
-    pnpmAssetHub("deploy", "--router", predictedRouter, "--fee-account", who.feeAccount.account, "--bridge-fee", bridgeFee.toString(), "--front-fee-cap-bps", String(frontFeeCapBps));
+    pnpmAssetHub("deploy", "--router", predictedRouter, "--fee-account", who.feeAccount.account, "--bridge-fee", bridgeFee.toString(), "--front-fee-cap-bps", String(frontFeeCapBps), "--salt", POOL_SALT);
     const pool = JSON.parse(readFileSync(ASSETHUB_DEPLOYMENT_FILE, "utf8")) as PoolDeployment;
     if (getAddress(pool.router) !== predictedRouter || getAddress(pool.settler) !== settler) throw new Error("the pool was deployed for another router");
     console.log(`  pool ${pool.pool}, settler ${pool.settler}, block ${pool.blockHash}`);

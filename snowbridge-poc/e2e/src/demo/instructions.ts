@@ -13,12 +13,14 @@ export function presenterInstructions(wallet: DemoWallet): string {
   return `
 == the demo is ready
   wallet file     ${walletFile} (mode 0600; holds the owner's private key, a local dev key)
+  account         ${wallet.ownerAddress} (kept across runs)
   ${DEMO_USER_NAME} on Asset Hub  ${wallet.daveSs58}
   deposit address ${wallet.depositAddress}
 
   MetaMask
     1. Add a network: RPC URL ${ETHEREUM_RPC}, chain ID ${chain.id} (MetaMask files it under Sepolia as an extra RPC), currency ETH.
     2. Import an account with the private key from the wallet file ("privateKey"); it holds ${erc20(WALLET_TEST)} TEST and ${erc20(WALLET_ETH)} ETH.
+       Already imported in an earlier run: Settings > Advanced > Clear activity tab data, or MetaMask keeps the old chain's nonce and the send stays pending.
     3. Import the token ${wallet.tokenAddress} (TEST, 18 decimals).
     4. Send TEST to the deposit address ${wallet.depositAddress}:
          up to ${cap} TEST, the per-deposit fronting cap: ${DEMO_USER_NAME} is paid within seconds, the message settles about two minutes later;

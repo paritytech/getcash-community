@@ -31,8 +31,11 @@ async function main() {
       "token-erc20": { type: "string" },
       "bridge-fee": { type: "string" },
       "front-fee-cap-bps": { type: "string", default: "100" },
+      salt: { type: "string" },
     },
   });
+  if (values.salt !== undefined && !/^0x[0-9a-fA-F]{64}$/.test(values.salt)) throw new Error("salt must be 32 bytes of hex");
+  const salt = (values.salt ?? null) as Hex | null;
   const router = getAddress(values.router!);
   const token = getAddress(
     values.token ?? (JSON.parse(readFileSync(CONTRACTS_JSON, "utf8")) as { contracts: { Token: { address: string } } }).contracts.Token.address,
@@ -57,7 +60,7 @@ async function main() {
       encodeAbiParameters(constructorAbi, [settler, frontFeeCapBps, bridgeFee, feeAccount, token, tokenErc20, ETHEREUM_CHAIN_ID]),
     ]);
 
-    const dryRun = (await api.call.reviveApi.instantiate(aliceAccount, 0, null, null, { Upload: code }, "0x", null)).toJSON() as {
+    const dryRun = (await api.call.reviveApi.instantiate(aliceAccount, 0, null, null, { Upload: code }, "0x", salt)).toJSON() as {
       weightRequired: { refTime: number; proofSize: number };
       maxStorageDeposit: { charge?: string | number };
       result: { ok?: { addr: Address }; err?: unknown };
@@ -69,7 +72,7 @@ async function main() {
     };
     const depositLimit = (BigInt(dryRun.maxStorageDeposit.charge ?? 0) * 13n) / 10n + 1_000_000_000n;
 
-    const included = await signAndWait(api, api.tx.revive.instantiateWithCode(0, weight, depositLimit, code, "0x", null), alice);
+    const included = await signAndWait(api, api.tx.revive.instantiateWithCode(0, weight, depositLimit, code, "0x", salt), alice);
     const instantiated = included.events.find(({ event }) => api.events.revive.Instantiated.is(event));
     const pool = getAddress((instantiated?.event.data as unknown as { contract: { toHex(): Hex } }).contract.toHex());
     if (pool !== getAddress(dryRun.result.ok.addr)) throw new Error("deployed address differs from the dry-run address");
