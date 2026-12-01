@@ -33,8 +33,8 @@ import {
   DEFAULT_REMOTE_FEE_BUFFER,
   DEFAULT_SLIPPAGE_PCT,
   depositTokenOf,
-  DIRECT_SLIPPAGE_PCT,
   directAssetName,
+  directSlippagePct,
   type FundingStep,
   isManualSourceId,
   isStablePoolRoute,
@@ -1046,7 +1046,9 @@ export async function createCoinageSession(
   };
   // A direct deposit lands as soon as it is sent and has its own headroom; a card or a bank
   // payment, which give the pool longer to move, take the pool tier's.
-  const slippagePct = isManualSourceId(args.sourceId) ? DIRECT_SLIPPAGE_PCT : DEFAULT_SLIPPAGE_PCT;
+  const slippagePct = isManualSourceId(args.sourceId)
+    ? directSlippagePct(args.route)
+    : DEFAULT_SLIPPAGE_PCT;
   let sizing: FundingSizing;
   let budget: bigint;
   if (args.route.tier === "psm") {

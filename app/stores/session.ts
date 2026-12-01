@@ -2039,7 +2039,7 @@ export const useSessionStore = defineStore("session", () => {
             probeAddress: record.deposit!.address,
             route,
             deposit: BigInt(record.depositMismatch!.amount),
-            slippagePct: funding.DIRECT_SLIPPAGE_PCT,
+            slippagePct: funding.directSlippagePct(route),
           });
         } catch (e) {
           // A deposit the pool cannot price is an answer, as one below its fees is.

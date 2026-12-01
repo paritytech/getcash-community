@@ -175,10 +175,18 @@ export const DEFAULT_KEEP_NATIVE_FOR_FEES = 200_000_000n;
  *  the live pool and the headroom only covers the move between sizing and converting. Pool tier
  *  only: the PSM's rate does not move. */
 export const DEFAULT_SLIPPAGE_PCT = 1;
-/** The same headroom for a deposit the buyer sends straight to the burner on Asset Hub. The funds
+/** The same headroom for the native the buyer sends straight to the burner on Asset Hub. The funds
  *  land as soon as they are sent, so the pool has only that long to move, not the minutes or hours
  *  a swap or a bank transfer takes. */
 export const DIRECT_SLIPPAGE_PCT = 1;
+/** The headroom for a stable the buyer sends straight to the burner and the pools swap twice.
+ *  Smaller: the native's price is in both swaps and cancels, so the ask moves only with the gap
+ *  between the two pools. */
+export const DIRECT_STABLE_SLIPPAGE_PCT = 0.5;
+/** The headroom a direct deposit on `route` is asked with. */
+export function directSlippagePct(route: ConversionRoute): number {
+  return isStablePoolRoute(route) ? DIRECT_STABLE_SLIPPAGE_PCT : DIRECT_SLIPPAGE_PCT;
+}
 /** PSM refusals of the mint before the run is held. */
 export const MAX_PSM_REFUSALS = 3;
 /** Bound on a tick's chain reads (balances, pool quote, pool discovery). A transport that

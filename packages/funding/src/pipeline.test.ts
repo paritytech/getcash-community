@@ -17,6 +17,7 @@ import {
 import {
   decideStep,
   DEFAULT_SLIPPAGE_PCT,
+  directSlippagePct,
   discoverPool,
   exchangeFloor,
   freshTickState,
@@ -3549,6 +3550,15 @@ describe("quoteNativeInMax", () => {
       },
     } as never;
     await expect(quoteNativeInMax(dry, pool, BUY, 2)).rejects.toThrow(/insufficient liquidity/);
+  });
+});
+
+describe("directSlippagePct", () => {
+  it.each<[string, ConversionRoute, number]>([
+    ["native pool", POOL, 1],
+    ["stable pool", STABLE_ROUTE, 0.5],
+  ])("%s route", (_name, route, pct) => {
+    expect(directSlippagePct(route)).toBe(pct);
   });
 });
 
