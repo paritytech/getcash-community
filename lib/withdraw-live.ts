@@ -323,6 +323,15 @@ function saleFloor(
 export const directMinLanding = (expected: bigint): bigint =>
   lessFloorAndMargin(expected, PURSE_CHECK_MARGIN_PCT, DEFAULT_WITHDRAW_SLIPPAGE_PCT);
 
+/** Whether a direct withdrawal priced again at `expected` through `sale` still lands the
+ *  `minLanding` its user was shown, as the worker judges it before it spends anything: on the
+ *  least it holds `expected` to (`saleFloor`), not on the estimate itself. */
+export const directFundable = (
+  expected: bigint,
+  sale: ConversionRoute,
+  minLanding: bigint,
+): boolean => saleFloor(expected, sale, 0) >= minLanding;
+
 /** What `sale` lands of `amount` CASH today in its token, as the worker will size it, the fees it
  *  takes first and the Asset Hub it was read on; null when the fees take the whole amount. The
  *  summary's own figure: the pool tiers land the quote for everything the fees leave, the PSM

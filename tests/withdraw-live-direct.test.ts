@@ -55,6 +55,7 @@ vi.mock("../lib/host-chain", () => ({
 
 import {
   chooseWithdrawRoute,
+  directFundable,
   directMinLanding,
   quoteDirectReceive,
   withdrawHandoff,
@@ -97,6 +98,17 @@ describe("what a direct withdrawal lands per token", () => {
       paymentExpiresAt: 1,
     });
     expect(handoff).toMatchObject({ ...PSM, minLanding: "20241750" });
+  });
+
+  it("takes a fresh estimate only when its 1% floor still meets the minimum, and a PSM one on the figure itself", () => {
+    // 20 DOT shown, so 19.70 at least; a fresh 19.80 is over that, and its floor of 19.602 under.
+    const minLanding = directMinLanding(200_000_000_000n);
+    expect(minLanding).toBe(197_000_000_000n);
+    expect(directFundable(198_000_000_000n, { tier: "pool" }, minLanding)).toBe(false);
+    expect(directFundable(198_989_898_989n, { tier: "pool" }, minLanding)).toBe(false);
+    expect(directFundable(198_989_898_990n, { tier: "pool" }, minLanding)).toBe(true);
+    expect(directFundable(minLanding, PSM, minLanding)).toBe(true);
+    expect(directFundable(minLanding - 1n, PSM, minLanding)).toBe(false);
   });
 
   it("decides the native and dotUSD without a chain read", async () => {

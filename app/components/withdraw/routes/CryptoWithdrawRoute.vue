@@ -254,17 +254,18 @@ async function confirm() {
   try {
     // The sale is frozen next, so it is decided again on the chain as it stands: the PSM may have
     // filled up since the summary. Nothing starts on a sale the summary did not show, nor on a
-    // figure it did not: the hand-off holds the worker to the least of the one on screen, which a
-    // price already under it could not meet.
+    // figure it did not: the hand-off holds the worker to the least of the one on screen, which it
+    // would refuse at a price whose floor is already under it.
+    const live = await import("~~/lib/withdraw-live");
     const [fresh, landingHex] = await Promise.all([
       estimate(picked, base),
-      landingAccountHex(address.value, async (h160) =>
-        (await import("~~/lib/withdraw-live")).readH160Account(h160),
-      ),
+      landingAccountHex(address.value, live.readH160Account),
     ]);
     if (leftSummary(picked) || sale.value !== shown) return;
     const under =
-      figure !== null && fresh.figure !== null && fresh.figure.expected < figure.minLanding;
+      figure !== null &&
+      fresh.figure !== null &&
+      !live.directFundable(fresh.figure.expected, fresh.sale, figure.minLanding);
     if (shown === null || figure === null || !sameSale(shown, fresh.sale) || under) {
       showEstimate(fresh);
       startError.value =
