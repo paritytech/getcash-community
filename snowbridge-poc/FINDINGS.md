@@ -1,8 +1,9 @@
 # Findings for the design
 
-What the POC showed that `relayer-and-pool-contract.md` does not say yet. Evidence: `assethub/FACTS.md`,
-`e2e/RESULTS.md`, and the tests in each package. Measured on the local stack (asset-hub-westend,
-polkadot-stable2609-2) on 2026-11-26/27.
+What the POC showed that the design document (`relayer-and-pool-contract.md`, not part of this
+repository) does not say yet; "to-verify N" is item N of that document's "To verify" list. Evidence:
+`assethub/FACTS.md`, `e2e/RESULTS.md`, and the tests in each package. Measured on the local stack
+(asset-hub-westend, polkadot-stable2609-2) on 2026-11-26/27.
 
 ## Confirmed as designed
 

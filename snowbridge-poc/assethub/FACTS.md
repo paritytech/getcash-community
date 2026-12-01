@@ -1,6 +1,6 @@
 # Asset Hub facts for the pool contract
 
-Runtime: `asset-hub-westend` fast-runtime, `spec_name westmint`, `spec_version 1025002`, built from polkadot-sdk `polkadot-stable2609-2` (`$POLKADOT_SDK_DIR`, with the Fulu patch). "Source" means that tree; "live" means the local Asset Hub at `ws://127.0.0.1:12144`. `pnpm facts` re-runs the live negative checks, `pnpm test:ts` the cross-checks against runtime APIs (the converter mirror is also tested offline against a metadata fixture), `pnpm dryrun --drain-router` the failing settle, `pnpm frontflow` the on-chain front path, `pnpm send` a real delivery through the Gateway, `pnpm claim` a claim of owed tokens.
+Runtime: `asset-hub-westend` fast-runtime, `spec_name westmint`, `spec_version 1025002`, built from polkadot-sdk `polkadot-stable2609-2` (`$POLKADOT_SDK_DIR`, with the Fulu patch). "Source" means that tree; "live" means the local Asset Hub at `ws://127.0.0.1:12144`. `pnpm facts` re-runs the live negative checks, `pnpm test:ts` the cross-checks against runtime APIs (the converter mirror is also tested offline against a metadata fixture), `pnpm dryrun --drain-router` the failing settle, `pnpm frontflow` the on-chain front path, `pnpm send` a real delivery through the Gateway, `pnpm claim` a claim of owed tokens. "to-verify N" is item N of the "To verify" list in the design document, which is not part of this repository.
 
 ## Pallets, calls, accounts
 

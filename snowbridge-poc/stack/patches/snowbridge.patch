@@ -2229,10 +2229,10 @@ index a8ca56ed..a9cb16ab 100755
          --jwt-secret $config_dir/jwtsecret \
          --chain.archiveStateEpochFrequency 1 \
 diff --git a/web/packages/test/scripts/start-relayer.sh b/web/packages/test/scripts/start-relayer.sh
-index f2736307..b3e56d78 100755
+index f2736307..4acda967 100755
 --- a/web/packages/test/scripts/start-relayer.sh
 +++ b/web/packages/test/scripts/start-relayer.sh
-@@ -4,227 +4,72 @@ set -eu
+@@ -4,227 +4,78 @@ set -eu
  source scripts/set-env.sh
  
  config_relayer() {
@@ -2330,6 +2330,7 @@ index f2736307..b3e56d78 100755
 +        --arg beefy_client "$beefy_client" \
 +        --arg eth_endpoint_ws "$eth_endpoint_ws" \
 +        --arg eth_writer_endpoint "$eth_writer_endpoint" \
++        --arg dead_nonces_path "$output_dir/parachain-v3-dead-nonces.json" \
          '
 -      .source.contracts.Gateway = $k1
 -    | .source.contracts.BeefyClient = $k2
@@ -2340,6 +2341,7 @@ index f2736307..b3e56d78 100755
 +    | .sink.contracts.Gateway = $gateway
      | .sink.ethereum.endpoint = $eth_writer_endpoint
 -    | .sink.ethereum."gas-limit" = $eth_gas_limit
++    | .deadNoncesPath = $dead_nonces_path
      ' \
 -        config/parachain-relay.json >$output_dir/parachain-relay.json
 +        config/parachain-v3.json >"$output_dir/parachain-v3.json"
@@ -2353,11 +2355,15 @@ index f2736307..b3e56d78 100755
 +        --arg gateway "$gateway" \
 +        --arg eth_endpoint_ws "$eth_endpoint_ws" \
 +        --arg beacon_endpoint_http "$beacon_endpoint_http" \
++        --arg datastore_location "$output_dir/beaconstore-v3" \
++        --arg dead_nonces_path "$output_dir/ethereum-v3-dead-nonces.json" \
          '
 -      .source.contracts.BeefyClient = $k2
 +      .source.contracts.Gateway = $gateway
      | .source.ethereum.endpoint = $eth_endpoint_ws
 +    | .source.beacon.endpoint = $beacon_endpoint_http
++    | .source.beacon.datastore.location = $datastore_location
++    | .deadNoncesPath = $dead_nonces_path
      ' \
 -        config/fisherman-relay.json >$output_dir/fisherman-relay.json
 -
@@ -2493,7 +2499,7 @@ index f2736307..b3e56d78 100755
              sleep 20
          done
      ) &
-@@ -232,80 +77,15 @@ start_relayer() {
+@@ -232,80 +83,15 @@ start_relayer() {
      # Wait for beacon state service to be ready
      sleep 5
  
