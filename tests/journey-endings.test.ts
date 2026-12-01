@@ -1,7 +1,7 @@
 // The ending rules the journey reads: whether a top-up expired, and the amount its header shows.
 
 import { describe, expect, it } from "vitest";
-import { headerAmount, isExpiredEnding } from "../app/funding/journey-endings";
+import { claimRevision, headerAmount, isExpiredEnding } from "../app/funding/journey-endings";
 import { DEPOSIT_EXPIRED_REASON } from "../app/funding/requests/model";
 
 describe("journey endings", () => {
@@ -36,5 +36,42 @@ describe("journey header amount", () => {
       ["failure with no credit", ["failure", { asked: "50" }], { sign: "", amount: "50" }],
     ];
     for (const [name, args, shown] of cases) expect(headerAmount(...args), name).toEqual(shown);
+  });
+});
+
+describe("journey claim revision", () => {
+  it("revises a bank claim off the ask, and a crypto claim above it", () => {
+    const cases: [string, Parameters<typeof claimRevision>, ReturnType<typeof claimRevision>][] = [
+      [
+        "bank moved up",
+        ["bank", "50", 51_300_000n],
+        {
+          amount: "51.3",
+          notice:
+            "Rates changed while your money was on its way. You'll get $51.3 CASH instead of $50 CASH",
+        },
+      ],
+      [
+        "bank moved down",
+        ["bank", "50", 48_200_000n],
+        {
+          amount: "48.2",
+          notice:
+            "Rates changed while your money was on its way. You'll get $48.2 CASH instead of $50 CASH",
+        },
+      ],
+      [
+        "crypto above",
+        ["crypto", "25", 25_300_000n],
+        { amount: "25.30", notice: "Better price than quoted. You'll get $25.30 CASH." },
+      ],
+      ["crypto equal", ["crypto", "25", 25_000_000n], null],
+      ["crypto below", ["crypto", "25", 24_990_000n], null],
+      ["card above", ["card", "25", 25_260_000n], null],
+      ["nothing claimed yet", ["bank", "50", null], null],
+    ];
+    for (const [name, args, revision] of cases) {
+      expect(claimRevision(...args), name).toEqual(revision);
+    }
   });
 });

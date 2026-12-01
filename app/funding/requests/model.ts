@@ -428,6 +428,9 @@ export interface TopUpRecord {
   conversionPreparedAt?: number;
   converted?: ConvertedTx;
   claimRegisteredAt?: number;
+  /** What the worker registered the latest claim attempt for, base units, known before the host's
+   *  word on it. A later attempt, or the claim sized again, replaces it. */
+  claimAmount?: string;
   /** Kept from the trap on: the worker's facts about it, and the fee's payment. */
   recovery?: TopUpRecovery;
   status: RequestStatus;

@@ -1473,6 +1473,13 @@ export const useRequestsStore = defineStore("requests", () => {
     const claimed = foregroundRecord.value?.claimed;
     return claimed === undefined ? null : BigInt(claimed);
   });
+  /** What the claim is registered for, while the top-up is claiming: the figure before the host
+   *  credits it. */
+  const registeredBase = computed(() => {
+    const record = foregroundRecord.value;
+    const amount = record?.status.kind === "claiming" ? record.claimAmount : undefined;
+    return amount === undefined ? null : BigInt(amount);
+  });
   /** True while a claim is in flight: the host's sheet is up, or the credit is being verified. */
   const claiming = computed(() =>
     foregroundRecord.value ? claimingOf(foregroundRecord.value) : false,
@@ -3533,6 +3540,7 @@ export const useRequestsStore = defineStore("requests", () => {
     fundingError,
     claimStage,
     claimedBase,
+    registeredBase,
     claiming,
     handoffRefused,
     awaitingDeposit,

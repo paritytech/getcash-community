@@ -46,14 +46,15 @@ type UserObservation = Extract<Observation, { source: "user" }>;
 type HostObservation = Extract<Observation, { source: "host" }>;
 type ProviderResult = Extract<Observation, { source: "provider"; result: unknown }>;
 /** The fields a positive money observation clears from a record it resurrects, the mismatch a
- *  Polkadot deposit drops once it is settled one way or the other, and the early claim word a
- *  retry drops. */
+ *  Polkadot deposit drops once it is settled one way or the other, and the early claim word and
+ *  the claim's amount a retry drops. */
 type ClearedField =
   | "cancelledAt"
   | "failureReason"
   | "failure"
   | "depositMismatch"
   | "creditedAt"
+  | "claimAmount"
   | "depositDroppedAt";
 
 const EXPIRED_FAILURE: RequestFailure = {
@@ -350,7 +351,7 @@ function applyCoreClaim(record: TopUpRecord, claimed: string | undefined): TopUp
   return claimed !== undefined && record.claimed === undefined ? { ...record, claimed } : record;
 }
 
-/** The amount a claim credited, or undefined when the worker recorded none. */
+/** A claim's amount, or undefined when the worker recorded none. */
 function claimedAmount(amount: string | undefined): string | undefined {
   return amount !== undefined && amount !== "" && BigInt(amount) > 0n ? amount : undefined;
 }
@@ -414,6 +415,14 @@ function applyWorker(record: TopUpRecord, at: number, job: WorkerJobView | null)
     next.creditedAt === undefined
   ) {
     next = { ...next, creditedAt: claim.at };
+  }
+  // What the claim in flight is registered for: a later attempt's amount replaces it.
+  const registered =
+    job.phase !== "failed" && (claim?.phase === "registering" || claim?.phase === "claiming")
+      ? claimedAmount(claim.amount)
+      : undefined;
+  if (registered !== undefined && registered !== next.claimAmount) {
+    next = { ...next, claimAmount: registered };
   }
   const rank = rankOf(next);
   if (job.claim?.phase === "claimed") {
@@ -698,7 +707,10 @@ function applyUser(record: TopUpRecord, observation: UserObservation): TopUpReco
         record.failure?.step === "mint"
           ? { kind: "claiming", at }
           : { kind: "converting", at, step };
-      return { ...without(record, ["failure", "failureReason", "creditedAt"]), status };
+      return {
+        ...without(record, ["failure", "failureReason", "creditedAt", "claimAmount"]),
+        status,
+      };
     }
     case "meld-submitted":
       return record.meldSubmittedAt === undefined ? { ...record, meldSubmittedAt: at } : record;

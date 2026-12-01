@@ -733,6 +733,10 @@ describe("request reducer: top-up transitions", () => {
     const retried = reduce(failed, { source: "user", at: at(9), event: "retry" });
     expect(retried.status).toEqual({ kind: "claiming", at: at(9) });
     expect(retried.creditedAt).toBeUndefined();
+    expect(failed.claimAmount).toBe(CLAIM.amount);
+    expect(retried.claimAmount).toBeUndefined();
+    // The failed job's claim says nothing of the attempt the retry starts.
+    expect(reduce(retried, worker(at(10), failedJob("claim"))).claimAmount).toBeUndefined();
 
     // A failed job's last host word never stamps a record.
     const registered = reduce(
@@ -740,6 +744,41 @@ describe("request reducer: top-up transitions", () => {
       worker(at(3), claimingJob(at(3), { ...CLAIM, phase: "claiming", at: at(3) })),
     );
     expect(reduce(registered, worker(at(8), failedJob("claim"))).creditedAt).toBeUndefined();
+  });
+
+  it("keeps what the claim in flight is registered for, and a later attempt's amount replaces it", () => {
+    const steps: [string, NonNullable<WorkerJobView["claim"]>, string | undefined][] = [
+      ["sizing", { phase: "sizing", credited: "0", at: 0 }, undefined],
+      ["registering", { ...CLAIM, phase: "registering", at: at(3) }, "25250000"],
+      ["claiming", { ...CLAIM, phase: "claiming", at: at(3) }, "25250000"],
+      ["next attempt, sizing", { phase: "sizing", credited: "10000000", at: 0 }, "25250000"],
+      [
+        "next attempt, registering",
+        { phase: "registering", amount: "15250000", credited: "10000000", at: at(3) },
+        "15250000",
+      ],
+    ];
+    let record = converting();
+    steps.forEach(([name, claim, registered], index) => {
+      record = reduce(record, worker(at(3 + index), claimingJob(at(3 + index), claim)));
+      expect(record.claimAmount, name).toBe(registered);
+      expect(record.claimed, name).toBeUndefined();
+    });
+
+    const claimed = reduce(
+      record,
+      worker(
+        at(9),
+        claimingJob(at(9), {
+          phase: "claimed",
+          amount: "25250000",
+          credited: "25250000",
+          at: at(9),
+        }),
+      ),
+    );
+    expect(claimed.claimed).toBe("25250000");
+    expect(claimed.claimAmount).toBe("15250000");
   });
 
   it("unchanged observation returns the same object reference", () => {

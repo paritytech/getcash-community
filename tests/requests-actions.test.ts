@@ -236,6 +236,7 @@ describe("requests store: foreground, clock and user actions", () => {
     await requests.observe(AWAITING_REF, workerDone(at(3), at(2)));
     expect(requests.claiming).toBe(true);
     expect(requests.claimStage).toBe("prompted");
+    expect(requests.registeredBase).toBeNull();
 
     await requests.observe(AWAITING_REF, {
       source: "worker",
@@ -258,6 +259,7 @@ describe("requests store: foreground, clock and user actions", () => {
     expect(requests.phase).toBe("done");
     expect(requests.claiming).toBe(false);
     expect(requests.claimStage).toBeNull();
+    expect(requests.registeredBase).toBe(25_000_000n);
   });
 
   it("never shows the journey's timeline behind the list's for the same top-up", async () => {

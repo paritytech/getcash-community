@@ -6,7 +6,7 @@ import { RefreshCcw, X } from "lucide-vue-next";
 import { useFundingProgressClock } from "../../composables/useFundingProgressClock";
 import { useJourneyQuote } from "../../composables/useJourneyQuote";
 import { SUCCESS_ICON_DELAY_MS, useJourneySuccess } from "../../composables/useJourneySuccess";
-import { headerAmount, isExpiredEnding } from "../../funding/journey-endings";
+import { claimRevision, headerAmount, isExpiredEnding } from "../../funding/journey-endings";
 import {
   failureDetailRows,
   journeyMoneyRows,
@@ -25,7 +25,6 @@ import { TOP_UP_TIMELINE } from "../../funding/timeline/top-up-spec";
 import type { FundingTopUp } from "../../funding/top-ups";
 import { useRequestsStore } from "../../stores/requests";
 import { useSessionStore } from "../../stores/session";
-import { cashAmount, fmtCash, toCashBase } from "../../utils/cash";
 import { currencyConfig } from "../../funding/config";
 import { fmtFiat, isMoneyAmount } from "../../utils/money";
 import { formatWhenShort, shortRef } from "../../utils/journey";
@@ -143,22 +142,24 @@ const quotedAmount = computed(() => session.amountHuman || (props.topUp?.amount 
  * knows the real figure, and it knows it before the journey ends — so the screen corrects itself
  * while the buyer is still watching, rather than surprising them at the end.
  *
- * The bank rail only. A card is priced and bought minutes apart, and `claimedBase` is a whole
+ * A crypto top-up reads what its claim is registered for until the claim is final.
+ *
+ * Never the card rail. A card is priced and bought minutes apart, and `claimedBase` is a whole
  * burner sweep rather than the typed figure, so a card's claim differs by rounding rather than by
  * a rate — news the buyer cannot act on, under a sentence about money being on its way.
  */
-const revisedAmount = computed<string | null>(() => {
-  if (!bank.value) return null;
-  const claimed = requests.claimedBase;
-  const quoted = toCashBase(quotedAmount.value);
-  if (claimed === null || quoted === null || claimed === quoted) return null;
-  return fmtCash(claimed);
-});
+const revision = computed(() =>
+  claimRevision(
+    route.value,
+    quotedAmount.value,
+    requests.claimedBase ?? (crypto.value ? requests.registeredBase : null),
+  ),
+);
 
 const amounts = computed(() => ({
   asked: quotedAmount.value,
   credited: creditedAmount.value,
-  revised: revisedAmount.value,
+  revised: revision.value?.amount,
 }));
 /** The header until the success screen shows; the success motion turns it into `successAmount`. */
 const pendingAmount = computed(() =>
@@ -305,20 +306,13 @@ function recover(action: RecoveryAction) {
   else emit("recoverDeposit");
 }
 
-/** Explains a header amount that moved off the quote. */
-const rateChangeNotice = computed(() =>
-  revisedAmount.value
-    ? `Rates changed while your money was on its way. You'll get ${cashAmount(revisedAmount.value)} instead of ${cashAmount(quotedAmount.value)}`
-    : null,
-);
-
 /** The band's text: the failure, then the rate-change notice, which explains the header's new
  *  amount, then the timeline's own message. A failure the timeline does not word is the store's. */
 const timelineMessage = computed(() => {
   if (timeline.value?.failure) return timeline.value.failure.text;
   if (heroFailed.value) return requests.fundingError;
   return (
-    rateChangeNotice.value ?? recovery.value?.message.text ?? timeline.value?.message?.text ?? null
+    revision.value?.notice ?? recovery.value?.message.text ?? timeline.value?.message?.text ?? null
   );
 });
 const timelineDetail = computed(() =>
