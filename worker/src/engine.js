@@ -182,8 +182,9 @@ const saveJobs = () => store.save();
  *                                            // last tick
  *   priceWaitSince?: number,                 // when the worker first found a pool deposit short
  *                                            // of the price; kept through a re-arm, dropped once
- *                                            // a conversion goes out or fails for another reason;
- *                                            // never set on a way home
+ *                                            // the account reads empty, a conversion goes out or
+ *                                            // one fails for another reason; never set on a way
+ *                                            // home
  *   conversion?: { preparedAt, converted?: { txHash, block, at, workedMs } },
  *                                            // preparedAt: the first submit past its dry run
  *                                            // converted: the latest submit in a best block that
@@ -318,10 +319,7 @@ export async function startFunding(params) {
     if (existing.phase === "failed" && existing.wayHome && existing.failure === "trapped") {
       return { error: "invalid", reason: "the way home's CASH is in People's trap" };
     }
-    if (existing.phase === "failed") {
-      rearm(existing, Date.now());
-      existing.depositExpiresAt = depositExpiryOf(input) ?? existing.depositExpiresAt;
-    }
+    if (existing.phase === "failed") rearm(existing, input, Date.now());
     await saveJobs();
     return describeFunding(existing);
   }
@@ -365,12 +363,12 @@ const depositExpiryOf = (input) => {
 
 /**
  * Re-arms a failed job on a re-sent hand-off. The run clock, the deposit window and the claim's
- * tracking window restart. Submit latches survive except after a shortfall; the rejection count
- * starts over; a held job gets a fresh refusal counter, for a ceiling raised since; a claim that
- * was still registering is retried at once, and a claim the host settled short gets a fresh
- * attempt.
+ * tracking window restart, the deposit window under the hand-off's deadline when it gives one.
+ * Submit latches survive except after a shortfall; the rejection count starts over; a held job
+ * gets a fresh refusal counter, for a ceiling raised since; a claim that was still registering is
+ * retried at once, and a claim the host settled short gets a fresh attempt.
  */
-function rearm(record, nowMs) {
+function rearm(record, input, nowMs) {
   record.phase = record.done ? "done" : record.trap ? "recovering" : "starting";
   // Older records carry the failure kind in the reason only.
   const failure =
@@ -378,6 +376,7 @@ function rearm(record, nowMs) {
   delete record.failure;
   delete record.lastError;
   record.armedAt = nowMs;
+  record.depositExpiresAt = depositExpiryOf(input) ?? record.depositExpiresAt;
   // The clock restarts; a finished funding leg keeps its deposit timestamp.
   if (!record.done) record.state.fundsSeenAt = null;
   record.state.workedMs = 0;
@@ -453,11 +452,13 @@ export async function cancelFunding(params) {
 }
 
 /**
- * New terms for a job still waiting for its deposit, from a re-sent hand-off: the settle amount,
- * the route and the figures the gate reads. A direct deposit that arrived short or in another
- * token is continued this way. Refused once the worker has seen funds or submitted anything, for
- * another burner, and for a job that has ended; the burner, the label and the run's own state
- * stay as they were.
+ * New terms for a job from a re-sent hand-off: the settle amount, the route and the figures the
+ * gate reads. Taken while the job waits for its deposit and while it holds one the pool's price
+ * does not cover; a job the deposit window ended on that price is re-armed with them. A direct
+ * deposit that arrived short, in another token or under a price that moved is continued this way.
+ * Refused once the worker has submitted anything or seen funds it is not holding on the price,
+ * for another burner, and for a job that ended any other way; the burner, the label and, short of
+ * that re-arm, the run's own state stay as they were.
  */
 export async function amendFunding(params) {
   const input = readParams(params);
@@ -466,13 +467,9 @@ export async function amendFunding(params) {
   if (!record) return { error: "invalid", reason: "no such job to amend" };
   const mismatch = await burnerMismatch(record, String(input.burnerAddress ?? ""));
   if (mismatch) return { error: "invalid", reason: mismatch };
-  const waiting =
-    !record.done &&
-    record.phase !== "failed" &&
-    record.state.fundsSeenAt === null &&
-    !record.state.xcmSubmitted &&
-    record.submitting === undefined;
-  if (!waiting) return { error: "invalid", reason: "the job is no longer waiting for its deposit" };
+  if (!takesNewTerms(record)) {
+    return { error: "invalid", reason: "the job is no longer waiting for its deposit" };
+  }
   let terms;
   try {
     // The same checks a new hand-off gets, route included.
@@ -480,6 +477,7 @@ export async function amendFunding(params) {
   } catch (error) {
     return { error: "invalid", reason: errorText(error) };
   }
+  if (record.phase === "failed") rearm(record, input, Date.now());
   for (const field of ["tier", "external", "feeRate", "quotedDeposit"]) delete record[field];
   Object.assign(record, {
     settleAmount: terms.settleAmount,
@@ -491,6 +489,16 @@ export async function amendFunding(params) {
   });
   await saveJobs();
   return describeFunding(record);
+}
+
+/** True while new terms can replace the job's own: nothing was submitted, and the job waits for
+ *  its deposit or holds one on the price, whether or not the deposit window ended that wait. */
+function takesNewTerms(record) {
+  if (record.done || record.state.xcmSubmitted || record.submitting !== undefined) return false;
+  // Past the first sight of funds a submit can still be owed its answer.
+  const onPrice = waitingOnPrice(record) && !conversionPending(record);
+  if (record.phase === "failed") return record.failure === "expired" && onPrice;
+  return record.state.fundsSeenAt === null || onPrice;
 }
 
 /** True while the funding leg waits for a deposit the pipeline has not yet taken. */
@@ -1019,9 +1027,13 @@ async function convert(record, env) {
   delete record.lastError;
   // A completed tick clears any stale submitting marker.
   delete record.submitting;
-  // Money the gate holds short waits on the price; a tick past the swap ends the wait.
-  if (outcome.step !== "await-native") delete record.priceWaitSince;
-  else if (outcome.balances.depositAh > 0n) startPriceWait(record, route);
+  // Money the gate holds short waits on the price; an empty account or a tick past the swap ends
+  // the wait.
+  if (outcome.step === "await-native" && outcome.balances.depositAh > 0n) {
+    startPriceWait(record, route);
+  } else {
+    delete record.priceWaitSince;
+  }
   // Done follows the latest tick: a discarded block takes it back while the conversion goes
   // out again, and the claim already registered waits with the host for the CASH.
   record.done = outcome.step === "done";

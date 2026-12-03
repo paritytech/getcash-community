@@ -150,7 +150,10 @@ const storedJob = (sessionId = "s-1"): StoredJob =>
 
 const outcome = (step: string) => ({ step, balances: {}, submitted: false });
 
-type Tick = (input: unknown, state: { fundsSeenAt: number | null }) => Promise<unknown>;
+type Tick = (
+  input: unknown,
+  state: { fundsSeenAt: number | null; nonceAtSubmit: number | null },
+) => Promise<unknown>;
 
 /** A tick past the first sight of funds whose gate holds `depositAh` short of the target. */
 const heldAtGate =
@@ -170,6 +173,18 @@ const failedAtSwap =
 
 const PRICE_SHORT = new FundingPriceError("pool quote 9 is below the target 10");
 const FAULT = new Error("dry run failed");
+
+/** A tick whose gate holds a deposit short before the pipeline ever took it. */
+const shortOnArrival: Tick = async () => ({
+  ...outcome("await-native"),
+  balances: { depositAh: 5n },
+});
+
+/** A swap found short of the price while an earlier submit is still owed its answer. */
+const shortWithSubmitOwed: Tick = async (input, state) => {
+  state.nonceAtSubmit = 7;
+  return failedAtSwap(PRICE_SHORT)(input, state);
+};
 
 const toHex = (bytes: Uint8Array) =>
   `0x${Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("")}`;
@@ -265,6 +280,13 @@ async function engineWithLandedJob(): Promise<Engine> {
 async function cancelled(engine: Engine): Promise<void> {
   await engine.cancelFunding(JSON.stringify({ sessionId: "s-1" }));
   expect(storedJob()).toMatchObject({ phase: "failed", failure: "cancelled" });
+}
+
+/** The deposit window ends the job on the next pass. Fake timers only. */
+async function windowEnded(engine: Engine): Promise<void> {
+  vi.advanceTimersByTime(86_400_000 + 1);
+  await engine.tickAllFunding();
+  expect(storedJob()).toMatchObject({ phase: "failed", failure: "expired" });
 }
 
 afterEach(() => {
@@ -1958,6 +1980,45 @@ describe("worker funding engine", () => {
     expect(storedJob().settleAmount).toBe(HANDOFF.settleAmount);
   });
 
+  it.each<[string, Tick, (engine: Engine) => Promise<void>, boolean]>([
+    ["held short at the gate", heldAtGate(5n), async () => {}, true],
+    ["found short at the swap", failedAtSwap(PRICE_SHORT), async () => {}, true],
+    ["ended by the deposit window", failedAtSwap(PRICE_SHORT), windowEnded, true],
+    ["with a submit owed its answer", shortWithSubmitOwed, async () => {}, false],
+    ["cancelled", shortOnArrival, cancelled, false],
+  ])(
+    "amends a job waiting on the pool price unless it sent anything or ended another way: %s",
+    async (_name, tick, after, amends) => {
+      armSeams();
+      vi.useFakeTimers();
+      const engine = await freshEngine();
+      await engine.startFunding(
+        JSON.stringify({ ...HANDOFF, depositExpiresAt: Date.now() + 86_400_000 }),
+      );
+      mocks.tickOnce.mockImplementation(tick);
+      const since = Date.now();
+      await engine.tickAllFunding();
+      await after(engine);
+
+      const depositExpiresAt = Date.now() + 86_400_000;
+      const amended = await engine.amendFunding(
+        JSON.stringify({ ...HANDOFF, settleAmount: "9300000", depositExpiresAt }),
+      );
+      if (!amends) {
+        expect(amended).toMatchObject({ error: "invalid" });
+        expect(storedJob().settleAmount).toBe(HANDOFF.settleAmount);
+        return;
+      }
+      expect(amended.error).toBeUndefined();
+      // A job the window ended runs again under the hand-off's window, not the one that ended it.
+      await engine.tickAllFunding();
+      const job = storedJob();
+      expect(job).toMatchObject({ settleAmount: "9300000", priceWaitSince: since });
+      expect(job.failure).toBeUndefined();
+      if (after === windowEnded) expect(job.depositExpiresAt).toBe(depositExpiresAt);
+    },
+  );
+
   it("cancels a job still waiting for its deposit, and answers known:false for one it never had", async () => {
     armSeams();
     const engine = await freshEngine();
@@ -2078,6 +2139,12 @@ describe("worker funding engine", () => {
     ["the gate holds the deposit short", {}, heldAtGate(5n), true],
     ["the swap finds the quote under the target", {}, failedAtSwap(PRICE_SHORT), true],
     ["the gate reads an empty account", {}, heldAtGate(0n), false],
+    [
+      "the gate reads an empty account after a wait on the price",
+      {},
+      vi.fn(heldAtGate(0n)).mockImplementationOnce(heldAtGate(5n)),
+      false,
+    ],
     [
       "the gate holds a PSM job's deposit short",
       { tier: "psm", external: "USDT", feeRate: 5_000 },
