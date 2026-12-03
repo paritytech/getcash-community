@@ -439,6 +439,8 @@ export interface TopUpRecord {
   status: RequestStatus;
   rail: RailState;
   failure?: RequestFailure;
+  /** How many times the buyer tried again after a failure. */
+  retries?: number;
   witnesses: {
     core?: { phase: PaymentPhase; at: number };
     /** The host's word on the recovery fee's payment. */

@@ -10,6 +10,7 @@ import {
   TRY_AGAIN,
   type FailureAction,
   type FailureDetails,
+  type GetBackAction,
   type PartFailure,
 } from "../app/funding/timeline/failure";
 import { listHeadline } from "../app/funding/timeline/list";
@@ -1287,6 +1288,36 @@ describe("top-up timeline, failures", () => {
         action,
         details: { provider: "Meld", reference: REFERENCE },
       });
+    },
+  );
+
+  /** `polkadot` for a direct deposit of DOT. */
+  const directPolkadot = (facts: Partial<TopUpRecord>, cause: string): TopUpRecord => {
+    const { ref, asset } = cryptoRecord();
+    return polkadot({ ref, asset, ...facts }, cause);
+  };
+  const DOT_BACK: GetBackAction = { kind: "get-back", source: "DOT", from: "deposit-account" };
+
+  it.each([
+    ["nothing on a first failure", directPolkadot({}, "held"), undefined],
+    ["the deposit back when a retry is held too", directPolkadot({ retries: 1 }, "held"), DOT_BACK],
+    [
+      "the deposit back when a retry runs out of time too",
+      directPolkadot({ retries: 1 }, "timeout"),
+      DOT_BACK,
+    ],
+    [
+      "nothing once the CASH is on People",
+      directPolkadot({ retries: 1, converted }, "shortfall"),
+      undefined,
+    ],
+    ["nothing on a card top-up", polkadot({ retries: 1 }, "held"), undefined],
+  ] satisfies [string, TopUpRecord, GetBackAction | undefined][])(
+    "under Try again, offers %s",
+    (_, topUp, fallback) => {
+      const failure = failureOf(topUp);
+      expect(failure?.action).toEqual(TRY_AGAIN);
+      expect(failure?.fallback).toEqual(fallback);
     },
   );
 });

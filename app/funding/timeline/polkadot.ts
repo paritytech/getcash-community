@@ -2,9 +2,14 @@
 // 6, their texts, and the failures past the provider's part.
 
 import { cashAmount } from "../../utils/cash";
-import { depositLeftAtOf, priceWaitSinceOf, type TopUpRecord } from "../requests/model";
+import {
+  depositLeftAtOf,
+  isDirectDeposit,
+  priceWaitSinceOf,
+  type TopUpRecord,
+} from "../requests/model";
 import { mintedOf } from "../requests/views";
-import { CLOSE, TRY_AGAIN, type PartFailure } from "./failure";
+import { CLOSE, depositBack, TRY_AGAIN, type PartFailure } from "./failure";
 import { earlierFact, factAt } from "./observed";
 import { delay, normal, type ProviderPhaseIndex, type TextState, type TimelineText } from "./route";
 import type {
@@ -230,9 +235,11 @@ const POLKADOT_FAILURES = {
 const ADDED: MilestoneIndex = 6;
 const MOVED: MilestoneIndex = 5;
 
+type PolkadotCause = keyof typeof POLKADOT_FAILURES;
+
 /** The cause of a Polkadot part failure, from the worker's failure and the red milestone. A
  *  failure the worker did not name is core's, which fails only the claim. */
-function polkadotCause(record: TopUpRecord, failed: number): keyof typeof POLKADOT_FAILURES {
+function polkadotCause(record: TopUpRecord, failed: number): PolkadotCause {
   switch (workerOf(record)?.failure) {
     case "held":
       return "held";
@@ -246,13 +253,24 @@ function polkadotCause(record: TopUpRecord, failed: number): keyof typeof POLKAD
   }
 }
 
+/** A direct deposit already tried again that is still the token sent, on the top-up's own
+ *  account. Past the conversion the money is CASH, so no other cause counts. */
+const stillDeposited = (record: TopUpRecord, cause: PolkadotCause): boolean =>
+  isDirectDeposit(record) &&
+  (record.retries ?? 0) > 0 &&
+  (cause === "held" || cause === "conversionTimeout");
+
 /** The failure of a top-up past the provider's part: the conversion, the move or the claim. Absent
  *  for any other failure. */
 export function polkadotFailure(record: TopUpRecord, failed: number): PartFailure | undefined {
   const failure = record.failure;
   if (failure?.kind !== "mint" && failure?.kind !== "under-credit") return undefined;
+  const cause = polkadotCause(record, failed);
+  const text = POLKADOT_FAILURES[cause];
+  if (!failure.recoverable) return { text, action: CLOSE };
   return {
-    text: POLKADOT_FAILURES[polkadotCause(record, failed)],
-    action: failure.recoverable ? TRY_AGAIN : CLOSE,
+    text,
+    action: TRY_AGAIN,
+    ...(stillDeposited(record, cause) ? { fallback: depositBack(record) } : {}),
   };
 }

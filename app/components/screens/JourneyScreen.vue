@@ -284,6 +284,8 @@ const failureAction = computed<FailureAction | null>(() => {
     (action.kind === "get-back" && action.from === "deposit-account");
   return needsRequest && requests.foregroundRecord === null ? CLOSE : action;
 });
+/** The other way on from a failure, offered under Try again. */
+const failureFallback = computed(() => timeline.value?.failure?.fallback);
 
 /** The band's word on a top-up in recovery, read with the purse: the timeline's own prompt knows
  *  the record alone, and what the purse holds decides which way to the fee is offered. */
@@ -459,13 +461,12 @@ const { success, successShown, successPlaying, drawn, band } = useJourneySuccess
       >
         Get your {{ failureAction.source }} back
       </PillButton>
-      <PillButton
-        v-else-if="failureAction?.kind === 'try-again'"
-        class="mt-auto"
-        @click="session.retry()"
-      >
-        Try again
-      </PillButton>
+      <div v-else-if="failureAction?.kind === 'try-again'" class="mt-auto flex flex-col gap-2">
+        <PillButton @click="session.retry()">Try again</PillButton>
+        <PillButton v-if="failureFallback" variant="ghost" @click="act(failureFallback)">
+          <CashText :text="promptLabel(failureFallback)" />
+        </PillButton>
+      </div>
       <PillButton
         v-else-if="failureAction?.kind === 'start-over'"
         class="mt-auto"

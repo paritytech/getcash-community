@@ -4,7 +4,7 @@
 
 import { cashAmount, fmtCashToCents, toCashBase } from "../../utils/cash";
 import { isDirectDeposit, priceWaitSinceOf, type TopUpRecord } from "../requests/model";
-import type { FailureAction } from "./failure";
+import type { GetBackAction } from "./failure";
 import { polkadotMilestones } from "./polkadot";
 import { delay, type TimelineMessage } from "./route";
 
@@ -39,9 +39,7 @@ export interface HeldDeposit {
 
 /** A way on from a deposit the price no longer covers: the top-up for the CASH it buys now, as
  *  copy writes it, or the deposit back from the top-up's own account. */
-export type PriceAction =
-  | { readonly kind: "continue"; readonly cash: string }
-  | Extract<FailureAction, { kind: "get-back" }>;
+export type PriceAction = { readonly kind: "continue"; readonly cash: string } | GetBackAction;
 
 export interface PricePrompt {
   readonly message: TimelineMessage;

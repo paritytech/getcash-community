@@ -712,6 +712,7 @@ function applyUser(record: TopUpRecord, observation: UserObservation): TopUpReco
       return {
         ...without(record, ["failure", "failureReason", "creditedAt", "claimAmount"]),
         status,
+        retries: (record.retries ?? 0) + 1,
       };
     }
     case "meld-submitted":

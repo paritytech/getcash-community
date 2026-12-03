@@ -538,6 +538,17 @@ describe("request reducer: top-up transitions", () => {
     expect(retried.failureReason).toBeUndefined();
   });
 
+  it("counts the user's retries", () => {
+    const held = (time: number) =>
+      worker(time, job({ phase: "failed", failure: "held", fundsSeenAt: at(1), lastTickAt: time }));
+    const retry = (time: number): Observation => ({ source: "user", at: time, event: "retry" });
+    const failed = reduce(converting(), held(at(5)));
+    expect(failed.retries).toBeUndefined();
+    const once = reduce(failed, retry(at(6)));
+    expect(once.retries).toBe(1);
+    expect(reduce(reduce(once, held(at(7))), retry(at(8))).retries).toBe(2);
+  });
+
   it("worker expired at rank 1 → ignored", () => {
     const seen = reduce(awaiting(), chain(at(1), FUNDS, "finalized"));
     expect(seen.status.kind).toBe("deposit-seen");

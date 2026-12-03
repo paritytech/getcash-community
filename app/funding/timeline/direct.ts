@@ -3,7 +3,13 @@
 // wording from before the timeline.
 
 import { depositGone, type TopUpRecord } from "../requests/model";
-import { CLOSE, CRYPTO_EXPIRED_TEXT, expiredEnding, type PartFailure } from "./failure";
+import {
+  CLOSE,
+  CRYPTO_EXPIRED_TEXT,
+  depositBack,
+  expiredEnding,
+  type PartFailure,
+} from "./failure";
 import type { TimelineRoute } from "./route";
 
 const SECOND = 1_000;
@@ -20,13 +26,7 @@ function directFailure(record: TopUpRecord): PartFailure {
   if (expiredEnding(record) && depositGone(record) && record.depositMismatch === undefined) {
     return { text: CRYPTO_EXPIRED_TEXT, action: CLOSE };
   }
-  if (expiredEnding(record)) {
-    const source = record.depositMismatch?.asset ?? record.asset;
-    return {
-      text: CRYPTO_EXPIRED_TEXT,
-      action: { kind: "get-back", source, from: "deposit-account" },
-    };
-  }
+  if (expiredEnding(record)) return { text: CRYPTO_EXPIRED_TEXT, action: depositBack(record) };
   return { text: record.failure?.message ?? "", action: CLOSE };
 }
 
