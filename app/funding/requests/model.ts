@@ -326,6 +326,9 @@ export interface WorkerJobView {
   /** The PSM's refusals of the mint so far, when there were any; the third holds the job. */
   psmRefusals?: number;
   depositSeen?: DepositInBlock;
+  /** Since when the worker has found money on the deposit's account short of the pool's price,
+   *  while it waits on it. */
+  priceWaitSince?: number;
   /** When the conversion first passed its dry run, and its transaction once converted. */
   conversion?: { preparedAt: number; converted?: ConvertedTx };
   /** The trap the program left on People and the claim's progress, once the worker found one. */
@@ -453,6 +456,8 @@ export interface TopUpRecord {
           fundsSeenAt: number | null;
           /** When the deposit left the best chain, while the latest read has it away. */
           depositLeftAt?: number;
+          /** The job's `priceWaitSince`, while the latest read has it waiting on the price. */
+          priceWaitSince?: number;
           lastTickAt: number | null;
           /** The job's `workedMs` and its claim's, as the latest read gave them. */
           workedMs?: number;
@@ -1095,6 +1100,18 @@ export function depositLeftAtOf(
   const worker = record.witnesses.worker;
   if (worker?.known !== true) return undefined;
   return worker.depositLeftAt ?? record.depositDroppedAt;
+}
+
+/** Since when the worker has held the deposit for the pool's price, while it does. The worker
+ *  stamps any money on the account, a direct deposit short of the amount asked included, so its
+ *  word counts only once the record took the deposit: not while the deposit is awaited, nor on a
+ *  record that ended there. */
+export function priceWaitSinceOf(
+  record: Pick<TopUpRecord, "status" | "failure" | "witnesses">,
+): number | undefined {
+  const worker = record.witnesses.worker;
+  if (worker?.known !== true || topUpRankOf(record) === 0) return undefined;
+  return worker.priceWaitSince;
 }
 
 /** The deposit reached the account and left the best chain, and the worker has not seen it back:

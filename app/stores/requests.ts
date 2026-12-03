@@ -415,6 +415,7 @@ type WorkerJob = {
     finalized?: number;
     best?: number;
   } | null;
+  priceWaitSince?: number;
   conversion?: {
     preparedAt?: number;
     converted?: { txHash?: string; block?: number; at?: number; workedMs?: number };
@@ -556,6 +557,7 @@ function jobView(job: WorkerJob): WorkerJobView {
   const leftAt = job.state?.depositLeftAt;
   const readAt = job.state?.emptyReadAt;
   const heldAt = job.state?.heldReadAt;
+  const { priceWaitSince } = job;
   return {
     phase: job.phase ?? "",
     done: job.done === true,
@@ -586,6 +588,7 @@ function jobView(job: WorkerJob): WorkerJobView {
     ...(job.txs === undefined ? {} : { txs: job.txs }),
     ...(isNumber(refusals) && refusals > 0 ? { psmRefusals: refusals } : {}),
     ...(depositSeen === undefined ? {} : { depositSeen }),
+    ...(isNumber(priceWaitSince) ? { priceWaitSince } : {}),
     ...(conversion === undefined ? {} : { conversion }),
     ...(recovery === undefined ? {} : { recovery }),
   };

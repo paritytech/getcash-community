@@ -2,7 +2,7 @@
 // 6, their texts, and the failures past the provider's part.
 
 import { cashAmount } from "../../utils/cash";
-import { depositLeftAtOf, type TopUpRecord } from "../requests/model";
+import { depositLeftAtOf, priceWaitSinceOf, type TopUpRecord } from "../requests/model";
 import { mintedOf } from "../requests/views";
 import { CLOSE, TRY_AGAIN, type PartFailure } from "./failure";
 import { earlierFact, factAt } from "./observed";
@@ -66,14 +66,16 @@ function workerOf(record: TopUpRecord) {
 const settledAt = ({ status, settledAt }: TopUpRecord): number | undefined =>
   status.kind === "settled" ? (settledAt ?? status.at) : undefined;
 
-/** Received is the deposit as the worker took it, at Asset Hub's best block, or the app's own
- *  read of it final, whichever came first. Added is the Host's claim in a block. */
+/** Received is the deposit as the worker took it, at Asset Hub's best block, or held it for the
+ *  pool's price, or the app's own read of it final, whichever came first. Added is the Host's
+ *  claim in a block. */
 export function polkadotMilestones(record: TopUpRecord): PolkadotMilestones {
+  const byWorker = earlierFact(
+    factAt(workerOf(record)?.fundsSeenAt ?? undefined),
+    factAt(priceWaitSinceOf(record)),
+  );
   return {
-    received: earlierFact(
-      factAt(workerOf(record)?.fundsSeenAt ?? undefined),
-      factAt(record.observedAt?.["final-on-burner"]),
-    ),
+    received: earlierFact(byWorker, factAt(record.observedAt?.["final-on-burner"])),
     converted: factAt(record.converted?.at),
     moved: factAt(record.observedAt?.["cash-on-people"]),
     added: factAt(record.creditedAt ?? settledAt(record)),
@@ -107,6 +109,8 @@ function leftLong(record: TopUpRecord, now: number): boolean {
 const DEPOSIT_DROPPED =
   "The network dropped your deposit and it hasn't come back yet. We'll keep watching and continue automatically.";
 
+const PRICE_MOVED = "Prices moved. Trying to match your quoted price.";
+
 /** The worker worked more than `limitMs` since `since`, both on its working-time clock. */
 function workedPast(record: TopUpRecord, since: number | undefined, limitMs: number): boolean {
   const worked = workerOf(record)?.workedMs;
@@ -120,13 +124,15 @@ export interface PolkadotPhaseContext {
   /** How long this session's reads were fresh, in total, while the funds the provider sent were
    *  not seen. */
   readonly sentUnseenMs: number;
+  /** The conversion has waited on the pool's price long enough to say so. */
+  readonly priceMoved: boolean;
   readonly now: number;
 }
 
 export function polkadotPhase(
   record: TopUpRecord,
   index: PolkadotPhaseIndex,
-  { seenExpectedMs, sentUnseenMs, now }: PolkadotPhaseContext,
+  { seenExpectedMs, sentUnseenMs, priceMoved, now }: PolkadotPhaseContext,
 ): PhaseInput {
   switch (index) {
     case 2: {
@@ -144,7 +150,7 @@ export function polkadotPhase(
           PARTS.include,
         ],
         // The worker's working time starts when it takes the deposit.
-        delayed: psmRefused(record) || workedPast(record, 0, LATE.convertWorkedMs),
+        delayed: priceMoved || psmRefused(record) || workedPast(record, 0, LATE.convertWorkedMs),
       };
     case 4:
       return {
@@ -167,10 +173,13 @@ export function polkadotPhase(
 export const workerTickAt = (record: TopUpRecord): number | undefined =>
   workerOf(record)?.lastTickAt ?? undefined;
 
+/** What the texts of phases 3 to 6 read besides the record. */
+export type PolkadotTextState = TextState & Pick<PolkadotPhaseContext, "priceMoved">;
+
 export function polkadotText(
   record: TopUpRecord,
   index: PolkadotPhaseIndex,
-  { delayed, now }: TextState,
+  { delayed, priceMoved, now }: PolkadotTextState,
 ): TimelineText {
   switch (index) {
     case 2:
@@ -185,6 +194,7 @@ export function polkadotText(
         ),
       };
     case 3:
+      if (priceMoved) return { message: delay(PRICE_MOVED) };
       return {
         message: psmRefused(record)
           ? delay("The conversion paused for a moment and will retry automatically")

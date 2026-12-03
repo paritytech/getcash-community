@@ -12,8 +12,10 @@ import {
   type FailureDetails,
   type PartFailure,
 } from "../app/funding/timeline/failure";
+import { listHeadline } from "../app/funding/timeline/list";
 import { meldBankRoute, meldCardRoute } from "../app/funding/timeline/meld";
 import { lastReached, LINE_LIMIT } from "../app/funding/timeline/model";
+import { priceWaitStage, type PriceWaitStage } from "../app/funding/timeline/price";
 import type { TimelineMessage, TimelineRoute } from "../app/funding/timeline/route";
 import { createTopUpTimelines, timelineRouteOf } from "../app/funding/timeline/timelines";
 import {
@@ -500,6 +502,104 @@ describe("top-up timeline, a deposit a fork took", () => {
     const view = openedTimeline(topUp, sentRoute, { now: LEFT + 2 * HOUR, watchingSince: SENT });
     expect(view.message).toEqual(normal("We've spotted your deposit"));
   });
+});
+
+describe("top-up timeline, a wait on the pool price", () => {
+  const seen: TopUpRecord["status"] = {
+    kind: "deposit-seen",
+    at: SENT,
+    assurance: "provisional",
+    via: "chain",
+  };
+  /** A top-up that took its deposit, whose worker waits on the price since `since`. */
+  const waiting = (since: number, worker: Partial<Worker> = {}): TopUpRecord =>
+    record({ status: seen }, { priceWaitSince: since, ...worker });
+
+  it.each([
+    ["no wait", record({ status: seen }, received), RECEIVED + HOUR, undefined],
+    ["under a minute", waiting(RECEIVED), RECEIVED + MINUTE - 1, "quiet"],
+    ["a minute", waiting(RECEIVED), RECEIVED + MINUTE, "trying"],
+    ["under 10 minutes", waiting(RECEIVED), RECEIVED + 10 * MINUTE - 1, "trying"],
+    ["10 minutes", waiting(RECEIVED), RECEIVED + 10 * MINUTE, "choosing"],
+    [
+      "10 minutes, with a stamp the worker renewed",
+      waiting(RECEIVED + 9 * MINUTE, received),
+      RECEIVED + 10 * MINUTE,
+      "choosing",
+    ],
+  ] satisfies [string, TopUpRecord, number, PriceWaitStage | undefined][])(
+    "stages %s since Received",
+    (_, topUp, now, stage) => {
+      expect(priceWaitStage(topUp, now)).toBe(stage);
+    },
+  );
+
+  it.each([
+    [
+      "nothing for the first minute",
+      RECEIVED + MINUTE - 1,
+      "active",
+      normal("Converting your money to CASH"),
+      { text: "Adding to your balance", delayed: false },
+    ],
+    [
+      "the price moved from then on",
+      RECEIVED + MINUTE,
+      "delayed",
+      delay("Prices moved. Trying to match your quoted price."),
+      { text: "Price moved", delayed: true },
+    ],
+  ] satisfies [string, number, TimelineView["state"], TimelineMessage, object][])(
+    "says %s",
+    (_, now, state, message, headline) => {
+      const timeline = openedTimeline(waiting(RECEIVED), sentRoute, { now, watchingSince: now });
+      expect({ marks: marks(timeline.view), state: timeline.view.state }).toEqual({
+        marks: "●●●●○○○",
+        state,
+      });
+      expect(timeline.message).toEqual(message);
+      expect(listHeadline("card", timeline)).toEqual(headline);
+    },
+  );
+
+  const SHORT = { kind: "short", asset: "DOT", amount: "1", at: SENT } as const;
+
+  it.each([
+    ["still awaited", {}, undefined],
+    ["short of the amount asked", { depositMismatch: SHORT }, undefined],
+    [
+      "expired short",
+      {
+        depositMismatch: SHORT,
+        status: { kind: "expired", at: SENT + DAY },
+        failure: { kind: "expired", step: "deposit", message: "expired", recoverable: false },
+      },
+      "✕○○○○○○",
+    ],
+  ] satisfies [string, Partial<TopUpRecord>, string | undefined][])(
+    "does not take the worker's stamp for a direct deposit %s",
+    (_, facts, expected) => {
+      const direct: TopUpRecord = {
+        ...cryptoRecord(),
+        ...facts,
+        witnesses: {
+          worker: {
+            known: true,
+            phase: "await-native",
+            done: false,
+            fundsSeenAt: null,
+            priceWaitSince: SENT,
+            lastTickAt: SENT,
+            at: SENT,
+          },
+        },
+      };
+      const now = SENT + DAY + HOUR;
+      expect(priceWaitStage(direct, now)).toBeUndefined();
+      const timeline = topUpTimeline(direct, directRoute, { now, watchingSince: SENT });
+      expect(timeline && marks(timeline.view)).toBe(expected);
+    },
+  );
 });
 
 describe("top-up timeline, Sent on the provider routes", () => {

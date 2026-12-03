@@ -294,6 +294,7 @@ describe("requests store: the worker poll", () => {
           state: { ...job.state, psmRefusals: 2, workedMs: 45_000 },
           claim: { ...job.claim, registeredAt: tickAt, workedMs: 6_000, credited: "10000000" },
           depositSeen: { block: 10, finalizedAtSeen: 8, finalized: 10, best: 12 },
+          priceWaitSince: tickAt - 1_000,
           conversion: {
             preparedAt: tickAt,
             converted: { txHash: "0xaa", block: "12", at: tickAt, workedMs: 30_000 },
@@ -311,6 +312,7 @@ describe("requests store: the worker poll", () => {
       witnesses: {
         worker: {
           psmRefusals: 2,
+          priceWaitSince: tickAt - 1_000,
           claimCredited: "10000000",
           workedMs: 45_000,
           claimWorkedMs: 6_000,

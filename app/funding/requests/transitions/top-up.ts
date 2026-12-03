@@ -363,6 +363,7 @@ function workerWitness(job: WorkerJobView, at: number): Witnesses["worker"] {
     done: job.done,
     fundsSeenAt: job.fundsSeenAt,
     ...(job.depositLeftAt === undefined ? {} : { depositLeftAt: job.depositLeftAt }),
+    ...(job.priceWaitSince === undefined ? {} : { priceWaitSince: job.priceWaitSince }),
     lastTickAt: job.lastTickAt,
     at,
     ...(job.workedMs === undefined ? {} : { workedMs: job.workedMs }),
