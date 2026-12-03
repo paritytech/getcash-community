@@ -22,6 +22,7 @@ import {
   exchangeFloor,
   freshTickState,
   FundingHeldError,
+  FundingPriceError,
   FundingShortfallError,
   FundingTrappedError,
   isConverted,
@@ -2072,7 +2073,7 @@ describe("tickOnce on the stable pool tier", () => {
       world.state.priceBps = 10_600n; // moves past the headroom right after the gate was judged
       return quoted;
     };
-    await expect(drive(world, 1, state, STABLE_ROUTE)).rejects.toThrow(/below the target/);
+    await expect(drive(world, 1, state, STABLE_ROUTE)).rejects.toBeInstanceOf(FundingPriceError);
     expect(world.state.txs).toEqual([]);
     expect(world.state.stableAh).toBe(STABLE_DEPOSIT);
     expect(state).toMatchObject({ attempts: 0, xcmSubmitted: false });
@@ -3728,7 +3729,7 @@ describe("the headroom survives a price move", () => {
       world.state.priceBps = 10_600n; // moves past the headroom right after the gate was judged
       return quoted;
     };
-    await expect(drive(world, 1, state)).rejects.toThrow(/below the target/);
+    await expect(drive(world, 1, state)).rejects.toBeInstanceOf(FundingPriceError);
     expect(world.state.txs).toEqual([]);
     expect(world.state.nativeAh).toBe(ASK + KEEP); // nothing spent
     expect(state).toMatchObject({ attempts: 0, xcmSubmitted: false });

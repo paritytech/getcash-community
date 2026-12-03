@@ -277,6 +277,16 @@ export class FundingHeldError extends Error {
   }
 }
 
+/** Not terminal: the deposit passed the gate, but the pool's quote for what the fees leave of it
+ *  is under the target. Nothing was submitted, and a later tick converts once the price covers
+ *  the target. */
+export class FundingPriceError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "FundingPriceError";
+  }
+}
+
 export interface FundingBalances {
   /** The deposit on Asset Hub in the asset the route expects: the native the burner can send on
    *  the pool tier, the external on the PSM tier, the stable on the stable pool tier. */
@@ -1339,7 +1349,7 @@ export async function tickOnce(input: TickOnceInput, state: TickState): Promise<
     // a share of the quote where a surplus puts that higher, so the surplus converts at the
     // quoted price too.
     if (absorbable < buyNow) {
-      throw new Error(
+      throw new FundingPriceError(
         `pool quote ${absorbable} for the spend is below the target ${buyNow}; waiting for the price`,
       );
     }
@@ -1520,7 +1530,7 @@ async function swapThroughStablePool(
     // As on the native pool tier: a quote already under the target waits for the next tick
     // instead of submitting, and the second exchange's floor follows the quote above it.
     if (quotes.cashOut < buyNow) {
-      throw new Error(
+      throw new FundingPriceError(
         `pool quote ${quotes.cashOut} for the spend is below the target ${buyNow}; waiting for the price`,
       );
     }

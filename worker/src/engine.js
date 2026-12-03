@@ -8,6 +8,7 @@ import {
   DEFAULT_REMOTE_FEE_BUFFER,
   DIRECT_SLIPPAGE_PCT,
   FundingHeldError,
+  FundingPriceError,
   FundingShortfallError,
   FundingTrappedError,
   PASEO_ASSET_HUB_PARA_ID,
@@ -179,6 +180,10 @@ const saveJobs = () => store.save();
  *                                            // first seen in; finalizedAtSeen: the finalized
  *                                            // block number then; finalized and best: at the
  *                                            // last tick
+ *   priceWaitSince?: number,                 // when the worker first found a pool deposit short
+ *                                            // of the price; kept through a re-arm, dropped once
+ *                                            // a conversion goes out or fails for another reason;
+ *                                            // never set on a way home
  *   conversion?: { preparedAt, converted?: { txHash, block, at, workedMs } },
  *                                            // preparedAt: the first submit past its dry run
  *                                            // converted: the latest submit in a best block that
@@ -807,6 +812,7 @@ function describeFunding(record) {
     txs: record.txs,
     fundsSeenAt: record.state?.fundsSeenAt ?? null,
     depositLeftAt: record.state?.depositLeftAt ?? null,
+    priceWaitSince: record.priceWaitSince ?? null,
     depositSeen: record.depositSeen ?? null,
     conversion: record.conversion ?? null,
     claim: record.claim ?? null,
@@ -833,13 +839,24 @@ const hostOwnsClaim = (record) => record.claim?.phase === "claiming";
  *  and the pipeline has to keep watching the conversion's. */
 const hostClaimed = (record) => record.claim?.phase === "claimed";
 
+/** The deposit is on the account and the pool's price does not cover the target with it. */
+const waitingOnPrice = (record) => record.priceWaitSince !== undefined;
+
+/** Stamps the first time a pool job's deposit was found short of the price. Not on a sale's way
+ *  home: the sale re-arms a job that failed, and counts those to tell when to stop. */
+function startPriceWait(record, route) {
+  if (route.tier === "pool" && !record.wayHome) record.priceWaitSince ??= Date.now();
+}
+
 /** True from the first tick that saw funds until the claim is registered with the host. A
  *  recovery waits on the buyer and on People, not on this worker, so its ticks are not worked
- *  time: the clock stops at the trap and resumes with the claim. */
+ *  time: the clock stops at the trap and resumes with the claim. A wait on the price is not
+ *  worked time either. */
 const onTheClock = (record) =>
   !isFinished(record) &&
   !hostOwnsClaim(record) &&
   record.phase !== "recovering" &&
+  !waitingOnPrice(record) &&
   (record.done || record.state.fundsSeenAt !== null);
 
 /**
@@ -889,7 +906,10 @@ function judgeBounds(record, nowMs, read) {
   // The rail's deadline when the surface passed one, the default window otherwise.
   const armedAt = record.armedAt ?? record.createdAt;
   const expiresAt = record.depositExpiresAt ?? armedAt + DEPOSIT_WINDOW_MS;
-  if (read && waitingForDeposit(record) && nowMs > expiresAt) {
+  if (!read || nowMs <= expiresAt) return;
+  if (waitingOnPrice(record)) {
+    fail(record, "expired", "the deposit did not buy the target within the deposit window");
+  } else if (waitingForDeposit(record)) {
     fail(record, "expired", "no deposit arrived within the deposit window");
   }
 }
@@ -987,6 +1007,9 @@ async function convert(record, env) {
     // The tick found a fork and failed after that: what the fork took goes here as it would
     // have at the end of the tick.
     followForks(record, submittedBefore, leftBefore);
+    // Any other fault once the funds were seen is not a wait on the price.
+    if (error instanceof FundingPriceError) startPriceWait(record, route);
+    else if (!waitingForDeposit(record)) delete record.priceWaitSince;
     throw error;
   }
   followForks(record, submittedBefore, leftBefore);
@@ -996,6 +1019,9 @@ async function convert(record, env) {
   delete record.lastError;
   // A completed tick clears any stale submitting marker.
   delete record.submitting;
+  // Money the gate holds short waits on the price; a tick past the swap ends the wait.
+  if (outcome.step !== "await-native") delete record.priceWaitSince;
+  else if (outcome.balances.depositAh > 0n) startPriceWait(record, route);
   // Done follows the latest tick: a discarded block takes it back while the conversion goes
   // out again, and the claim already registered waits with the host for the CASH.
   record.done = outcome.step === "done";
@@ -1514,6 +1540,8 @@ export async function tickAllFunding() {
         await tickRecord(record, nowMs);
         read = true;
       } catch (error) {
+        // A pool price found short of the target is a reading of the chain like any other.
+        read = error instanceof FundingPriceError;
         if (error instanceof FundingShortfallError && conversionPending(record)) {
           // The verdict is on a block the chain can still discard: it stands only once the
           // block is final, and a discarded block sends the conversion again instead.
