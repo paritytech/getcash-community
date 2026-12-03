@@ -50,6 +50,7 @@ import {
   paymentOutOfRound,
   paymentTaken,
   paymentWatchUntil,
+  priceWaitSinceOf,
   railProviderOf,
   railSawPayment,
   rankOf,
@@ -383,6 +384,14 @@ function lostHandoff(record: RequestRecord): "unknown" | "expired" | "returned" 
   const paid = isTopUp(record) ? buyerPaid(record) : paymentTaken(record);
   return paid ? "expired" : null;
 }
+
+/** A top-up's hand-off with a deposit window that opens at `now`: the worker re-arms a job it
+ *  expired on the window of the hand-off it is sent. */
+export const withFreshDepositWindow = (
+  handoff: WorkerHandoffPayload,
+  route: TopUpRecord["route"],
+  now: number,
+): WorkerHandoffPayload => ({ ...handoff, depositExpiresAt: now + depositWindowFor(route) });
 
 /** What this surface reads of a worker's stored job record. */
 type WorkerJob = {
@@ -1570,8 +1579,9 @@ export const useRequestsStore = defineStore("requests", () => {
   // read final on the burner, the app follows its burner at each best and each finalized block.
   // The app is the early witness of the deposit, before or after a provider's word, and its own
   // finalized read confirms it. Hosted only; it ends once the deposit is final on the burner or
-  // the request moves past it. A failed subscription is tried again while its request stays on
-  // screen, after a wait that doubles with each failure in a row.
+  // the request moves past it, and runs again for as long as the worker holds the deposit for the
+  // price. A failed subscription is tried again while its request stays on screen, after a wait
+  // that doubles with each failure in a row.
   let depositWatch: {
     key: RequestKey;
     unsubscribe: (() => void) | null;
@@ -1586,7 +1596,8 @@ export const useRequestsStore = defineStore("requests", () => {
   const foregroundAwaiting = (): boolean =>
     foregroundRecord.value?.status.kind === "awaiting-deposit";
   /** The request on screen awaits its deposit, has it seen but not yet final on the burner, or
-   *  lost it to a fork: it may still land. */
+   *  lost it to a fork: it may still land. Or its worker holds the deposit for the price: what
+   *  the account holds is what the buyer is offered. */
   function foregroundFollowsDeposit(): boolean {
     const record = foregroundRecord.value;
     if (record === null) return false;
@@ -1594,7 +1605,8 @@ export const useRequestsStore = defineStore("requests", () => {
     return (
       kind === "awaiting-deposit" ||
       (kind === "deposit-seen" && record.observedAt?.["final-on-burner"] === undefined) ||
-      endedGone(record)
+      endedGone(record) ||
+      priceWaitSinceOf(record) !== undefined
     );
   }
   /** The tier a request's deposit arrives on, from what its record froze at quote time: it fixes
@@ -3063,9 +3075,7 @@ export const useRequestsStore = defineStore("requests", () => {
           } else {
             const stored = record.handoff ?? (await buildHandoff(record));
             const payload =
-              reason === "expired"
-                ? { ...stored, depositExpiresAt: now + depositWindowFor(record.route) }
-                : stored;
+              reason === "expired" ? withFreshDepositWindow(stored, record.route, now) : stored;
             await sendHandoff(worker, sessionId, payload);
           }
           patchEntry(key, ({ handoffError: _cleared, ...sent }) => sent);

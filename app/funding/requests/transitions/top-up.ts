@@ -16,6 +16,7 @@ import {
   isConvertingStep,
   isDirectDeposit,
   isTerminal,
+  priceWaitSinceOf,
   rankOf,
   seenOnBurner,
   type ConvertingStep,
@@ -718,8 +719,11 @@ function applyUser(record: TopUpRecord, observation: UserObservation): TopUpReco
     case "deposit-skipped":
       return record.depositSkippedAt === undefined ? { ...record, depositSkippedAt: at } : record;
     case "deposit-accepted": {
-      // Only a request still on its deposit takes new terms; one that has moved on keeps its own.
-      if (record.status.kind !== "awaiting-deposit" || record.deposit === undefined) return record;
+      // Only a request still on its deposit, or one whose worker holds the deposit for the price,
+      // takes new terms; one that has moved on keeps its own.
+      const open =
+        record.status.kind === "awaiting-deposit" || priceWaitSinceOf(record) !== undefined;
+      if (!open || record.deposit === undefined) return record;
       const { terms } = observation;
       return without(
         {

@@ -682,6 +682,36 @@ describe("requests store: the chain step", () => {
     expect(watcher.unsubscribed).toBe(true);
   });
 
+  it("the deposit watch follows a top-up whose worker holds its deposit for the price", async () => {
+    const requests = useRequestsStore();
+    await requests.create(CARD_REF, {
+      ...migrated(cardRecord),
+      handoff: AWAITING_HANDOFF,
+      status: { kind: "converting", at: FIXTURE_NOW, step: "swap" },
+      witnesses: {
+        worker: {
+          known: true,
+          phase: "swap",
+          done: false,
+          fundsSeenAt: FIXTURE_NOW,
+          priceWaitSince: FIXTURE_NOW,
+          lastTickAt: FIXTURE_NOW,
+          at: FIXTURE_NOW,
+        },
+      },
+    });
+    requests.setForeground(CARD_REF);
+    await nextTick();
+    await settled();
+
+    chain.watchers[0]!.onValue(5_000_000_000n, "best");
+    await settled();
+    expect(requests.get(CARD_REF)).toMatchObject({
+      status: { kind: "converting", at: FIXTURE_NOW, step: "swap" },
+      witnesses: { chain: { best: { burnerNative: "5000000000" } } },
+    });
+  });
+
   it("the deposit watch reads the burner in the tier the record froze at quote time", async () => {
     const requests = useRequestsStore();
     await requests.create(CARD_REF, {

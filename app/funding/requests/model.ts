@@ -170,9 +170,9 @@ export interface DepositMismatchState {
   at: number;
 }
 
-/** What a request becomes when the buyer continues with a mismatched deposit: the CASH that
- *  arrived converts to, the token and amount that arrived as its new deposit, and the route and
- *  hand-off that convert it. */
+/** What a request becomes when the buyer continues with the deposit on its account, a
+ *  mismatched one or one the price no longer covers: the CASH it converts to, the token and
+ *  amount on the account as its new deposit, and the route and hand-off that convert it. */
 export interface AcceptedDepositTerms {
   amountHuman: string;
   asset: string;
@@ -1112,6 +1112,15 @@ export function priceWaitSinceOf(
   const worker = record.witnesses.worker;
   if (worker?.known !== true || topUpRankOf(record) === 0) return undefined;
   return worker.priceWaitSince;
+}
+
+/** What the app last read on the top-up's own account, in base units of the token its route
+ *  converts: at the best block, where the worker converts, else at the finalized one. Absent
+ *  until the app has read the account. */
+export function depositHeldOf(record: Pick<TopUpRecord, "witnesses">): bigint | undefined {
+  const { best, finalized } = record.witnesses.chain ?? {};
+  const read = best ?? finalized;
+  return read === undefined ? undefined : BigInt(read.burnerNative);
 }
 
 /** The deposit reached the account and left the best chain, and the worker has not seen it back:

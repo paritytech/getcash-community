@@ -27,14 +27,19 @@ import {
 import { depositWindowFor } from "../funding/config";
 import { formatFundingAmount } from "../funding/selection";
 import {
+  conversionRouteOf,
+  depositHeldOf,
   effectiveSourceId,
+  isDirectDeposit,
   isTopUp,
   railProviderOf,
   routeOf,
+  type DepositMismatchState,
   type TopUpRecord,
   type WorkerHandoffPayload,
 } from "../funding/requests/model";
 import type { DepositMismatch } from "../funding/deposit-mismatch";
+import { priceWaitStage, type HeldDeposit } from "../funding/timeline/price";
 import {
   createFakeMeldClient,
   createMeldClient,
@@ -88,7 +93,7 @@ import {
   type DepositAsset,
 } from "~~/lib/config";
 import { requestCreated } from "../funding/requests/telemetry";
-import { useRequestsStore } from "./requests";
+import { useRequestsStore, withFreshDepositWindow } from "./requests";
 import { devLog } from "~~/lib/log";
 import { trackAction } from "~~/lib/telemetry";
 import { failureCauseOf, reportQuoteFailure, type QuoteRail } from "../funding/quote-failure";
@@ -120,6 +125,16 @@ type MeldMethodRail = { paymentMethodType: string; rail: FundingRail };
 /** A Meld quote on a route, with the region's corridor for that route's token and the country
  *  it was priced in. */
 type MeldRouteQuote = LiveQuote & { corridor: SupportedCorridor; country: string };
+
+/** A deposit the buyer decides on: the token on the request's account and its base units, under a
+ *  key that changes with either. `mismatch` is absent for a top-up that waits on the price. */
+type DepositOffer = {
+  record: TopUpRecord;
+  key: string;
+  asset: string;
+  amount: string;
+  mismatch?: DepositMismatchState;
+};
 
 /** Persisted per request; enough to re-open it. */
 export interface ActiveFlowRecord {
@@ -1944,9 +1959,10 @@ export const useSessionStore = defineStore("session", () => {
       mock.value.harness.setSettlementBalance(amountBase.value);
   }
 
-  // A direct deposit that is not the one asked: the sheet's figures, Continue, and the key.
+  // A direct deposit the buyer decides on, one that is not the one asked or one the price no
+  // longer covers: its figures, Continue, and the key.
 
-  /** What the mismatch on screen converts to, and when it was priced; `route` is the route the
+  /** What the deposit on offer converts to, and when it was priced; `route` is the route the
    *  deposit takes if the buyer continues, and a null `value` means it cannot be converted. */
   const mismatchPrice = shallowRef<{
     key: string;
@@ -1956,38 +1972,62 @@ export const useSessionStore = defineStore("session", () => {
   } | null>(null);
   /** How long a price stays good for Continue; an older one is taken again first. */
   const MISMATCH_PRICE_FRESH_MS = 120_000;
-  const priceIsFresh = (key: string): boolean =>
-    mismatchPrice.value?.key === key &&
-    Date.now() - mismatchPrice.value.at < MISMATCH_PRICE_FRESH_MS;
+  const priceIsFresh = (key: string, now = Date.now()): boolean =>
+    mismatchPrice.value?.key === key && now - mismatchPrice.value.at < MISMATCH_PRICE_FRESH_MS;
   /** Continue is on its way. */
   const acceptingMismatch = ref(false);
   /** Why the last Continue did not go through. */
   const mismatchError = ref<string | null>(null);
 
-  /** The mismatch on the request on screen, while it still waits for its deposit. */
-  const foregroundMismatch = computed(() => {
+  /** The request on screen is a direct deposit whose wait on the price is the buyer's to decide.
+   *  Read apart, so that the offer moves with the record and not with the second hand. */
+  const priceChoice = computed(() => {
     const record = requests.foregroundRecord;
-    const m = record?.depositMismatch;
-    if (!record || !m || requests.phase !== "awaiting-deposit" || !record.deposit) return null;
-    const key = `${requestRefKey(record.ref)}|${m.kind}|${m.asset}|${m.amount}`;
-    return { record, key, mismatch: m };
+    return (
+      record !== null &&
+      isDirectDeposit(record) &&
+      priceWaitStage(record, requests.tick) === "choosing"
+    );
+  });
+
+  /** The deposit on the request on screen that the buyer decides on: a mismatch, while the
+   *  request still waits for its deposit, or what the app last read on the account of a direct
+   *  deposit, once its wait on the price is the buyer's to decide. */
+  const foregroundOffer = computed<DepositOffer | null>(() => {
+    const record = requests.foregroundRecord;
+    if (!record?.deposit) return null;
+    const ref = requestRefKey(record.ref);
+    // A top-up that waits on the price took its deposit: a mismatch still on it is a past one.
+    if (priceChoice.value) {
+      const held = depositHeldOf(record);
+      if (held === undefined || held === 0n) return null;
+      const asset = record.deposit.assetSymbol;
+      return { record, key: `${ref}|price|${asset}|${held}`, asset, amount: held.toString() };
+    }
+    const m = record.depositMismatch;
+    if (!m || requests.phase !== "awaiting-deposit") return null;
+    const key = `${ref}|${m.kind}|${m.asset}|${m.amount}`;
+    return { record, key, asset: m.asset, amount: m.amount, mismatch: m };
   });
 
   /** A base-unit figure in a direct token, as the deposit screen writes it. */
   const formatDirect = (amount: string, asset: string): string =>
     formatFundingAmount(BigInt(amount), directTokenNamed(asset)?.token.decimals ?? CASH_DECIMALS);
 
-  /** What arrived on the request on screen that did not match, in any phase; the recovery guide
-   *  names it after the request has ended too. */
+  /** What is on the account of the request on screen: the deposit on offer, else what arrived
+   *  that did not match, in any phase; the recovery guide names it after the request has ended
+   *  too. */
   const depositLanded = computed(() => {
-    const m = requests.foregroundRecord?.depositMismatch;
-    return m ? { amount: formatDirect(m.amount, m.asset), symbol: m.asset } : null;
+    const landed = foregroundOffer.value ?? requests.foregroundRecord?.depositMismatch;
+    return landed
+      ? { amount: formatDirect(landed.amount, landed.asset), symbol: landed.asset }
+      : null;
   });
 
   /** The sheet's figures for the mismatch on screen, or null when there is none. */
   const depositMismatch = computed<DepositMismatch | null>(() => {
-    const current = foregroundMismatch.value;
-    if (current === null || depositLanded.value === null) return null;
+    const current = foregroundOffer.value;
+    if (current?.mismatch === undefined || depositLanded.value === null) return null;
     const { record, key, mismatch } = current;
     const price = mismatchPrice.value?.key === key ? mismatchPrice.value : null;
     return {
@@ -2017,13 +2057,15 @@ export const useSessionStore = defineStore("session", () => {
   const MISMATCH_REPRICE_MS = 10_000;
 
   /**
-   * Prices the mismatch on screen and leaves the answer for the sheet. A read that fails is not
-   * an answer: nothing is stored, so the sheet keeps checking, and it is tried again while the
-   * same mismatch is on screen. Only the hosted app records a mismatch.
+   * Prices the deposit on offer and leaves the answer for its screen. A top-up that waits on the
+   * price keeps its own route. A read that fails is not an answer: nothing is stored, so the
+   * sheet keeps checking, and it is tried again while the same offer is on screen. Only the
+   * hosted app records a mismatch or a wait.
    */
-  async function priceMismatch(record: TopUpRecord, key: string): Promise<void> {
+  async function priceMismatch({ record, key, amount, mismatch }: DepositOffer): Promise<void> {
     try {
-      const route = await routeForMismatch(record);
+      const route =
+        mismatch === undefined ? conversionRouteOf(record) : await routeForMismatch(record);
       let value: DepositValue | null = null;
       if (route !== null) {
         const [{ connectChain, ASSET_HUB, PEOPLE }, funding] = await Promise.all([
@@ -2038,7 +2080,7 @@ export const useSessionStore = defineStore("session", () => {
             peopleParaId: funding.PASEO_PEOPLE_PARA_ID,
             probeAddress: record.deposit!.address,
             route,
-            deposit: BigInt(record.depositMismatch!.amount),
+            deposit: BigInt(amount),
             slippagePct: funding.directSlippagePct(route),
           });
         } catch (e) {
@@ -2046,30 +2088,56 @@ export const useSessionStore = defineStore("session", () => {
           if (!(e instanceof funding.DepositUnpricedError)) throw e;
         }
       }
-      if (foregroundMismatch.value?.key === key) {
+      if (foregroundOffer.value?.key === key) {
         mismatchPrice.value = { key, at: Date.now(), route, value };
       }
     } catch (e) {
       devLog("coinage", "could not price the deposit that arrived; trying again", e, "warn");
       setTimeout(() => {
-        const current = foregroundMismatch.value;
-        if (current?.key === key && mismatchPrice.value?.key !== key) {
-          void priceMismatch(current.record, key);
-        }
+        const current = foregroundOffer.value;
+        if (current?.key === key && !priceIsFresh(key)) void priceMismatch(current);
       }, MISMATCH_REPRICE_MS);
     }
   }
 
   watch(
-    () => foregroundMismatch.value?.key ?? null,
+    () => foregroundOffer.value?.key ?? null,
     (key) => {
       mismatchError.value = null;
-      const current = foregroundMismatch.value;
+      const current = foregroundOffer.value;
       if (key === null || current === null || priceIsFresh(key)) return;
       mismatchPrice.value = null;
-      void priceMismatch(current.record, key);
+      void priceMismatch(current);
     },
     { immediate: true },
+  );
+
+  /** What the deposit of a top-up waiting on the price buys now, for the timeline's prompt; null
+   *  until it is priced, and when it cannot be converted. */
+  const heldDeposit = computed<HeldDeposit | null>(() => {
+    const current = foregroundOffer.value;
+    const price = mismatchPrice.value;
+    if (!current || current.mismatch || price?.key !== current.key || !price.value) return null;
+    const { amount, asset } = current;
+    return { amount: formatDirect(amount, asset), symbol: asset, buys: price.value.receive };
+  });
+
+  // The timeline says what the deposit buys now for as long as the wait lasts: its price is taken
+  // again once it has aged, and stays on screen until the new one arrives.
+  watch(
+    () => {
+      const current = foregroundOffer.value;
+      return (
+        current !== null &&
+        current.mismatch === undefined &&
+        mismatchPrice.value?.key === current.key &&
+        !priceIsFresh(current.key, requests.tick)
+      );
+    },
+    (aged) => {
+      const current = foregroundOffer.value;
+      if (aged && current !== null) void priceMismatch(current);
+    },
   );
 
   /** The hand-off the worker converts a continued deposit with: the request's own, with the new
@@ -2101,23 +2169,26 @@ export const useSessionStore = defineStore("session", () => {
   }
 
   /**
-   * Continues the request on screen with what arrived: the worker's job takes the new target and
-   * route, then the record does, and the deposit watch starts over in the token that arrived.
-   * The next reading covers the new ask, so the request moves on from there as any deposit does.
-   * A price that has aged is taken again first and shown, so the buyer continues on the figure
-   * they see. False, with the reason on `mismatchError` when there is one, when it did not go.
+   * Continues the request on screen with the deposit on offer: the worker's job takes the new
+   * target and route, then the record does. For a mismatch the deposit watch starts over in the
+   * token that arrived: the next reading covers the new ask, so the request moves on from there
+   * as any deposit does. A top-up that waits on the price is past its deposit, and the worker
+   * converts it on its next try. A price that has aged is taken again first and shown, so the
+   * buyer continues on the figure they see. False, with the reason on `mismatchError` when there
+   * is one, when it did not go.
    */
   async function acceptDepositMismatch(): Promise<boolean> {
-    const current = foregroundMismatch.value;
+    const current = foregroundOffer.value;
     if (current === null) return false;
     if (!priceIsFresh(current.key)) {
-      mismatchPrice.value = null;
-      void priceMismatch(current.record, current.key);
+      // The sheet says it is checking the rate; the timeline keeps its figure meanwhile.
+      if (current.mismatch !== undefined) mismatchPrice.value = null;
+      void priceMismatch(current);
       return false;
     }
     const price = mismatchPrice.value;
     if (!price?.value || !price.route) return false;
-    const { record, mismatch } = current;
+    const { record, asset, amount } = current;
     if (record.handoff === undefined) {
       mismatchError.value = "This top-up can't be changed from here.";
       return false;
@@ -2125,7 +2196,12 @@ export const useSessionStore = defineStore("session", () => {
     acceptingMismatch.value = true;
     mismatchError.value = null;
     try {
-      const next = continuedHandoff(record.handoff, price.route, price.value);
+      const continued = continuedHandoff(record.handoff, price.route, price.value);
+      // A job whose window ended while it waited on the price is re-armed on the hand-off's.
+      const next =
+        current.mismatch === undefined
+          ? withFreshDepositWindow(continued, record.route, Date.now())
+          : continued;
       // The worker's refusal comes back as a thrown error.
       const { getStorageWorkerManager } = await import("~~/lib/worker-rpc");
       await getStorageWorkerManager().call("amendFunding", {
@@ -2139,18 +2215,14 @@ export const useSessionStore = defineStore("session", () => {
         event: "deposit-accepted",
         terms: {
           amountHuman,
-          asset: mismatch.asset,
-          deposit: {
-            amount: mismatch.amount,
-            formatted: formatDirect(mismatch.amount, mismatch.asset),
-            assetSymbol: mismatch.asset,
-          },
+          asset,
+          deposit: { amount, formatted: formatDirect(amount, asset), assetSymbol: asset },
           conversion: price.route,
           handoff: next,
         },
       });
       setAmount(amountHuman);
-      requests.restartDepositWatch();
+      if (current.mismatch !== undefined) requests.restartDepositWatch();
       return true;
     } catch (e) {
       devLog("coinage", "could not continue with the deposit that arrived", e, "warn");
@@ -2523,6 +2595,7 @@ export const useSessionStore = defineStore("session", () => {
     simulateDeposit,
     depositMismatch,
     depositLanded,
+    heldDeposit,
     acceptingMismatch,
     mismatchError,
     acceptDepositMismatch,

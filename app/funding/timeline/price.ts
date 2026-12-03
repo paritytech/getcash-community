@@ -2,8 +2,11 @@
 // worker keeps trying and converts once the price is back; the timeline says so after a minute,
 // and after ten the wait is the buyer's to decide.
 
-import { priceWaitSinceOf, type TopUpRecord } from "../requests/model";
+import { cashAmount, fmtCashToCents, toCashBase } from "../../utils/cash";
+import { isDirectDeposit, priceWaitSinceOf, type TopUpRecord } from "../requests/model";
+import type { FailureAction } from "./failure";
 import { polkadotMilestones } from "./polkadot";
+import { delay, type TimelineMessage } from "./route";
 
 const MINUTE = 60_000;
 
@@ -24,4 +27,46 @@ export function priceWaitStage(record: TopUpRecord, now: number): PriceWaitStage
   const waited = now - (polkadotMilestones(record).received?.at ?? since);
   if (waited < PRICE_MOVED_AFTER_MS) return "quiet";
   return waited < PRICE_CHOICE_AFTER_MS ? "trying" : "choosing";
+}
+
+/** What a top-up's own account holds, as the deposit screen writes it, and the CASH it converts
+ *  to now, in base units. */
+export interface HeldDeposit {
+  readonly amount: string;
+  readonly symbol: string;
+  readonly buys: bigint;
+}
+
+/** A way on from a deposit the price no longer covers: the top-up for the CASH it buys now, as
+ *  copy writes it, or the deposit back from the top-up's own account. */
+export type PriceAction =
+  | { readonly kind: "continue"; readonly cash: string }
+  | Extract<FailureAction, { kind: "get-back" }>;
+
+export interface PricePrompt {
+  readonly message: TimelineMessage;
+  readonly detail: string;
+  /** The first is the main one. */
+  readonly actions: readonly PriceAction[];
+}
+
+/** What the journey says and offers once a direct deposit's wait on the price is the buyer's to
+ *  decide. Absent until the deposit is priced, and while what it buys covers the amount asked:
+ *  the worker converts that by itself. */
+export function pricePrompt(
+  record: TopUpRecord,
+  held: HeldDeposit | null,
+): PricePrompt | undefined {
+  if (held === null || !isDirectDeposit(record)) return undefined;
+  const asked = toCashBase(record.amountHuman);
+  if (asked === null || held.buys >= asked) return undefined;
+  const cash = cashAmount(fmtCashToCents(held.buys));
+  return {
+    message: delay(`The price moved. Your ${held.amount} ${held.symbol} buys ${cash} now.`),
+    detail: "Still trying. You can wait or continue.",
+    actions: [
+      { kind: "continue", cash },
+      { kind: "get-back", source: held.symbol, from: "deposit-account" },
+    ],
+  };
 }

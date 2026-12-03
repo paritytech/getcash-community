@@ -15,7 +15,13 @@ import {
 import { listHeadline } from "../app/funding/timeline/list";
 import { meldBankRoute, meldCardRoute } from "../app/funding/timeline/meld";
 import { lastReached, LINE_LIMIT } from "../app/funding/timeline/model";
-import { priceWaitStage, type PriceWaitStage } from "../app/funding/timeline/price";
+import {
+  pricePrompt,
+  priceWaitStage,
+  type HeldDeposit,
+  type PricePrompt,
+  type PriceWaitStage,
+} from "../app/funding/timeline/price";
 import type { TimelineMessage, TimelineRoute } from "../app/funding/timeline/route";
 import { createTopUpTimelines, timelineRouteOf } from "../app/funding/timeline/timelines";
 import {
@@ -559,6 +565,34 @@ describe("top-up timeline, a wait on the pool price", () => {
       });
       expect(timeline.message).toEqual(message);
       expect(listHeadline("card", timeline)).toEqual(headline);
+    },
+  );
+
+  const held = (symbol: string, buys: bigint): HeldDeposit => ({ amount: "16.08", symbol, buys });
+  const offer = (token: string, cash: string): PricePrompt => ({
+    message: delay(`The price moved. Your 16.08 ${token} buys ${cash} now.`),
+    detail: "Still trying. You can wait or continue.",
+    actions: [
+      { kind: "continue", cash },
+      { kind: "get-back", source: token, from: "deposit-account" },
+    ],
+  });
+
+  it.each([
+    ["nothing before the deposit is priced", cryptoRecord(), null, undefined],
+    [
+      "nothing while the deposit buys the 25 asked",
+      cryptoRecord(),
+      held("DOT", 25_000_000n),
+      undefined,
+    ],
+    ["what DOT buys now", cryptoRecord(), held("DOT", 23_300_000n), offer("DOT", "$23.30 CASH")],
+    ["what USDC buys now", cryptoRecord(), held("USDC", 24_990_000n), offer("USDC", "$24.99 CASH")],
+    ["nothing on a card top-up", record(), held("DOT", 23_300_000n), undefined],
+  ] satisfies [string, TopUpRecord, HeldDeposit | null, PricePrompt | undefined][])(
+    "offers %s",
+    (_, topUp, deposit, prompt) => {
+      expect(pricePrompt(topUp, deposit)).toEqual(prompt);
     },
   );
 
