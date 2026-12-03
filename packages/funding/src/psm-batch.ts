@@ -12,8 +12,8 @@
 // paid in USDT too, priced in the same pool, from an allowance the mint leaves on the burner and
 // the program withdraws, spends from and deposits the rest of back. Every fee here is measured
 // exactly; the cushion over them is taken once, in psmDepositNeeded (FEE_MARGIN_BPS,
-// funding-program.ts), and is asked for rather than held back, so it reaches the mint. The
-// destination fee is the CASH earmark the pool tier uses.
+// funding-program.ts), and stays out of the mint while the mint still pays out the target
+// (leftToConvert, pipeline.ts). The destination fee is the CASH earmark the pool tier uses.
 //
 // THE BURNER'S USDT ACCOUNT MUST STAY ALIVE THROUGH THE BATCH. pallet-assets reaps an account a
 // transfer or withdrawal leaves below the asset's min_balance and sweeps the remainder with it, and
