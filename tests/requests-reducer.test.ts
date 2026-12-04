@@ -600,6 +600,26 @@ describe("request reducer: top-up transitions", () => {
     },
   );
 
+  it("deposit taken back → expired, a failed conversion only; the job's old sighting does not undo it", () => {
+    const takenBack: Observation = { source: "user", at: at(4), event: "deposit-taken-back" };
+    const held = job({ phase: "failed", failure: "held", fundsSeenAt: at(1), lastTickAt: at(3) });
+    const ended = reduce(reduce(converting(), worker(at(3), held)), takenBack);
+    expect(ended.status).toEqual({ kind: "expired", at: at(4) });
+    expect(ended.failureReason).toBe(DEPOSIT_EXPIRED_REASON);
+    expect(reduce(ended, worker(at(5), held)).status).toEqual(ended.status);
+
+    // A deposit the job sees after that is money again.
+    const seenAgain = job({ phase: "swap", fundsSeenAt: at(6), lastTickAt: at(7) });
+    expect(reduce(ended, worker(at(7), seenAgain)).status.kind).toBe("converting");
+
+    const live = converting();
+    expect(reduce(live, takenBack)).toBe(live);
+    const unclaimed = job({ phase: "failed", failure: "claim", done: true, fundsSeenAt: at(1) });
+    const atTheClaim = reduce(live, worker(at(3), unclaimed));
+    expect(atTheClaim.failure?.step).toBe("mint");
+    expect(reduce(atTheClaim, takenBack)).toBe(atTheClaim);
+  });
+
   it("worker claim failure → failed(recoverable) at the mint step; user retry → claiming", () => {
     const CLAIM_SHORT = "the host settled the claim short";
     const claiming = reduce(

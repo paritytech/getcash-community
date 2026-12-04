@@ -406,7 +406,8 @@ function applyWorker(record: TopUpRecord, at: number, job: WorkerJobView | null)
     next = sightingDropped(next, emptyReadAt - SIGHTING_DROPPED_AFTER_MS);
   }
   if (heldReadAt !== undefined && !readEmpty) next = undropped(next);
-  if (job.fundsSeenAt !== null) {
+  // A sighting from before the buyer took the deposit back is of money no longer there.
+  if (job.fundsSeenAt !== null && job.fundsSeenAt > (next.depositTakenBackAt ?? 0)) {
     next = moneySeen(undropped(next), job.fundsSeenAt, "finalized", "worker");
   }
   // The host's early word: every mint is in a block. Kept through a reorg or a further attempt;
@@ -751,6 +752,13 @@ function applyUser(record: TopUpRecord, observation: UserObservation): TopUpReco
         },
         ["depositMismatch"],
       );
+    }
+    case "deposit-taken-back": {
+      const { status } = record;
+      if (status.kind !== "failed" || !status.recoverable || record.failure?.step !== "swap") {
+        return record;
+      }
+      return { ...expired(record, at), depositTakenBackAt: at };
     }
     case "payment-requested": {
       // The purse is asked for the claim's fee: the attempt, its id and the fee's round are

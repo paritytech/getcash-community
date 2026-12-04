@@ -41,6 +41,7 @@ import {
   hostSafeEntropy,
   nextFreeTradeNumber,
   readDepositOnAh,
+  readDirectDepositOnAh,
   readPurseBalance,
   readTradeCounter,
   stage,
@@ -137,6 +138,17 @@ export async function watchDirectTradeBurner(
   return atBestAndFinalized((at) =>
     watchDirectDepositOnAh(api, route, address, at, (reading) => onValue(reading, at), onError),
   );
+}
+
+/** One reading of a Polkadot deposit's burner at the best block: the route's own token and the
+ *  first other direct token found. */
+export async function readDirectTradeBurner(
+  sourceId: string,
+  tradeN: number,
+  route: ConversionRoute,
+): Promise<DirectDepositReading> {
+  const { api, address } = await burnerOnAssetHub(sourceId, tradeN);
+  return readDirectDepositOnAh(api, route, address);
 }
 
 async function burnerOnAssetHub(sourceId: string, tradeN: number) {

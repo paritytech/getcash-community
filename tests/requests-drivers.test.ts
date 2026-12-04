@@ -6,6 +6,7 @@ import { createPinia, setActivePinia } from "pinia";
 import { migrateRecord } from "../app/funding/requests/migrate";
 import {
   DEFAULT_DEPOSIT_WINDOW_MS,
+  DEPOSIT_EXPIRED_REASON,
   JOB_POLL_MS,
   setRequestsClock,
   WORKER_READY_MS,
@@ -82,6 +83,14 @@ const { worker, manager, worlds, createWorld, LEGACY_HANDOFF } = vi.hoisted(() =
     session: null as object | null,
     /** The burners the deposit watch subscribed to. */
     watched: [] as string[],
+    /** What one read of a direct deposit's account finds, null when the read fails; the accounts
+     *  read, and what happens while one is. */
+    account: { held: 1n, stray: null } as {
+      held: bigint;
+      stray: { asset: string; amount: bigint } | null;
+    } | null,
+    read: [] as string[],
+    duringRead: null as (() => Promise<void>) | null,
   };
   const createWorld = async (args: { amount: bigint; tradeN?: number; sourceId?: string }) => {
     worlds.builds.push(args);
@@ -107,6 +116,12 @@ vi.mock("../lib/coinage-live", () => {
     chooseHostedRoute: async () => ({ tier: "pool" }),
     createHostedCoinageWorld: createWorld,
     ensureChainSubmitGrant: async () => {},
+    readDirectTradeBurner: async (sourceId: string, tradeN: number) => {
+      worlds.read.push(`${sourceId}:${tradeN}`);
+      await worlds.duringRead?.();
+      if (worlds.account === null) throw new Error("the chain did not answer");
+      return worlds.account;
+    },
     watchTradeBurner: watchBurner,
     watchDirectTradeBurner: watchBurner,
   };
@@ -267,6 +282,9 @@ describe("requests store: the hand-off step", () => {
     worlds.builds.length = 0;
     worlds.disposed = 0;
     worlds.session = null;
+    worlds.account = { held: 1n, stray: null };
+    worlds.read.length = 0;
+    worlds.duringRead = null;
     vi.spyOn(console, "warn").mockImplementation(() => {});
   });
   afterEach(async () => {
@@ -657,6 +675,86 @@ describe("requests store: the hand-off step", () => {
     expect(console.warn).toHaveBeenCalledWith(
       `[requests] retry for dot-assethub#3 could not re-arm the worker: ${NOT_RUNNING}`,
     );
+  });
+
+  /** A job that ran out of time converting a deposit it saw, with nothing sent on. */
+  const TIMED_OUT = {
+    ...AWAITING_JOB,
+    phase: "failed",
+    failure: "timeout",
+    lastTickAt: FIXTURE_NOW - MINUTE,
+    state: { ...AWAITING_JOB.state, fundsSeenAt: FIXTURE_NOW - 2 * MINUTE },
+  } satisfies WorkerJobRecord;
+  const IN_A_BLOCK = { ...TIMED_OUT, state: { ...TIMED_OUT.state, xcmSubmitted: true } };
+  const PREPARED = { ...TIMED_OUT, conversion: { preparedAt: TIMED_OUT.lastTickAt } };
+  const EMPTY = { held: 0n, stray: null };
+  const PICKED = { held: 1n, stray: null };
+  const DOTUSD = { held: 0n, stray: { asset: "dotUSD", amount: 1n } };
+
+  const writeJob = (ref: RequestRef, job: object): Promise<void> =>
+    host.write(WORKER_JOBS_KEY, JSON.stringify({ [`${ref.sourceId}:${ref.tradeN}`]: job }));
+
+  /** The request, failed in its conversion as `TIMED_OUT` says, with `job` in the worker's blob. */
+  async function timedOut(ref: RequestRef, job: object): Promise<void> {
+    const requests = useRequestsStore();
+    const direct = ref === AWAITING_REF;
+    await requests.create(ref, {
+      ...migrated(direct ? awaitingDepositCryptoRecord : submittedCardRecord),
+      handoff: direct ? AWAITING_HANDOFF : CARD_HANDOFF,
+    });
+    const { fundsSeenAt } = TIMED_OUT.state;
+    await requests.observe(ref, workerSwap(fundsSeenAt, fundsSeenAt));
+    await requests.observe(ref, {
+      source: "worker",
+      at: TIMED_OUT.lastTickAt,
+      job: { ...TIMED_OUT, fundsSeenAt, claim: null },
+    });
+    expect(requests.get(ref)?.status).toMatchObject({ kind: "failed", recoverable: true });
+    await writeJob(ref, job);
+  }
+
+  it("retry ends a direct deposit taken back with nothing sent on, and re-sends nothing", async () => {
+    const requests = useRequestsStore();
+    worlds.account = EMPTY;
+    await timedOut(AWAITING_REF, TIMED_OUT);
+
+    expect(await requests.retry(AWAITING_REF)).toBe(false);
+    expect(worker.calls).toEqual([]);
+    expect(requests.get(AWAITING_REF)).toMatchObject({
+      status: { kind: "expired", at: FIXTURE_NOW },
+      failureReason: DEPOSIT_EXPIRED_REASON,
+    });
+  });
+
+  it.each([
+    ["with the picked token on the account", AWAITING_REF, PICKED, TIMED_OUT, null, 1],
+    ["with another direct token on the account", AWAITING_REF, DOTUSD, TIMED_OUT, null, 1],
+    ["when the account could not be read", AWAITING_REF, null, TIMED_OUT, null, 1],
+    [
+      "when the job sent on while the account was read",
+      AWAITING_REF,
+      EMPTY,
+      TIMED_OUT,
+      PREPARED,
+      1,
+    ],
+    ["unread when the job's conversion is in a block", AWAITING_REF, EMPTY, IN_A_BLOCK, null, 0],
+    ["unread when the job prepared a submit", AWAITING_REF, EMPTY, PREPARED, null, 0],
+    ["a card payment unread", SUBMITTED_REF, EMPTY, TIMED_OUT, null, 0],
+  ] as const)("retry re-sends %s", async (_, ref, account, job, jobAfterRead, reads) => {
+    const requests = useRequestsStore();
+    worlds.account = account;
+    await timedOut(ref, job);
+    if (jobAfterRead !== null) worlds.duringRead = () => writeJob(ref, jobAfterRead);
+
+    expect(await requests.retry(ref)).toBe(true);
+    expect(worlds.read).toHaveLength(reads);
+    expect(worker.calls.map(({ api }) => api)).toEqual(["startFunding"]);
+    expect(requests.get(ref)?.status).toEqual({
+      kind: "converting",
+      at: FIXTURE_NOW,
+      step: "swap",
+    });
   });
 
   it("waits for the heartbeat and gives up after WORKER_READY_MS", async () => {

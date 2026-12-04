@@ -507,6 +507,18 @@ export function watchDirectDepositOnAh(
   };
 }
 
+/** `watchDirectDepositOnAh`'s first reading at the best block. */
+export function readDirectDepositOnAh(
+  api: AssetHubApi,
+  route: ConversionRoute,
+  address: string,
+): Promise<DirectDepositReading> {
+  let unsubscribe = (): void => {};
+  return new Promise<DirectDepositReading>((resolve, reject) => {
+    unsubscribe = watchDirectDepositOnAh(api, route, address, "best", resolve, reject);
+  }).finally(() => unsubscribe());
+}
+
 /** Core's budget for `amount` of the route's deposit token: what the rail is asked to deliver,
  *  in that token's own denomination. */
 function depositBudget(

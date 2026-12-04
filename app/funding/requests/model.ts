@@ -431,6 +431,9 @@ export interface TopUpRecord {
    *  never reports gone: it left, as the worker's `depositLeftAt` says of one it counted. Cleared
    *  once money is read on the account again. */
   depositDroppedAt?: number;
+  /** Direct deposits only: when a retry read the account empty in every direct token with nothing
+   *  sent on. A sighting the worker's job kept from before is not money on the account. */
+  depositTakenBackAt?: number;
   conversionPreparedAt?: number;
   converted?: ConvertedTx;
   claimRegisteredAt?: number;
@@ -890,6 +893,9 @@ export type Observation =
   /** The buyer took the mismatch sheet's offer: the request now asks for what arrived and pays
    *  out what that converts to. */
   | { source: "user"; at: number; event: "deposit-accepted"; terms: AcceptedDepositTerms }
+  /** A retry found the account of a direct deposit that failed in its conversion empty, with
+   *  nothing sent on: the buyer moved the deposit out, and the top-up ends as expired. */
+  | { source: "user"; at: number; event: "deposit-taken-back" }
   // Withdrawal observations. The worker's withdrawal job, the key's CASH on People, the host's
   // word on the payment, and the surface's own prompt, stamped with its id before it goes out.
   | { source: "worker"; at: number; withdrawJob: WithdrawJobView | null }

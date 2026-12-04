@@ -401,6 +401,8 @@ type WorkerJob = {
   failure?: string;
   lastError?: string;
   lastTickAt?: number | null;
+  /** Kept while a submit is out and its answer has not come. */
+  submitting?: object | null;
   state?: {
     fundsSeenAt?: number | null;
     depositLeftAt?: number | null;
@@ -408,6 +410,8 @@ type WorkerJob = {
     heldReadAt?: number | null;
     psmRefusals?: number;
     workedMs?: number;
+    xcmSubmitted?: boolean;
+    nonceAtSubmit?: number | null;
   };
   claim?: {
     phase?: string;
@@ -1876,6 +1880,33 @@ export const useRequestsStore = defineStore("requests", () => {
     return view.phase === "failed";
   }
 
+  /** The stored job never sent the deposit on: its funding leg is not over, it prepared no submit,
+   *  and none is in a block or owed its answer. */
+  const sentNothingOn = (job: WorkerJob | undefined): boolean =>
+    job?.done === false &&
+    job.conversion == null &&
+    job.submitting == null &&
+    job.state?.xcmSubmitted === false &&
+    job.state.nonceAtSubmit == null;
+
+  /** Whether the buyer emptied the top-up's own account: a read within `CANCEL_CONFIRM_MS` found
+   *  nothing in any direct token, and the job read after it still sent nothing on, since the
+   *  worker stores a submit before it leaves. A read that failed or did not answer leaves that
+   *  unknown: not emptied. */
+  async function depositTakenBack(ref: RequestRef, sessionId: string): Promise<boolean> {
+    const sourceId = effectiveSourceId(ref);
+    const read = await bounded("the deposit read", CANCEL_CONFIRM_MS, async () => {
+      const { readDirectTradeBurner } = await import("~~/lib/coinage-live");
+      return readDirectTradeBurner(sourceId, ref.tradeN, depositRouteOf(ref));
+    });
+    if (!read.ok) {
+      devLog("requests", `retry goes on: ${read.reason}`, undefined, "warn");
+      return false;
+    }
+    if (read.value.held !== 0n || read.value.stray !== null) return false;
+    return sentNothingOn((await readWorkerJobs())[sessionId]);
+  }
+
   /** A user retry: only a recoverably failed record whose failure the worker's job, or core's
    *  own failed witness, confirms is moved back into the pipeline. A failure the job confirms
    *  first has the stored hand-off re-sent, hosted: the deposit is in, and the worker re-arms a
@@ -1883,7 +1914,9 @@ export const useRequestsStore = defineStore("requests", () => {
    *  direct deposit's is sent with a fresh deposit window: the worker re-arms the job on the
    *  hand-off's own, and past the stored one it would end a wait on the price at once. A hand-off
    *  that could not be sent is noted on the entry and the record stays failed. The job poll runs
-   *  again once the record moves. */
+   *  again once the record moves. A direct deposit that failed in its conversion with nothing sent
+   *  on has its account read first: found empty, nothing is re-sent, since the worker would wait
+   *  out a whole deposit window for money the buyer took back, and the top-up ends as expired. */
   async function retry(ref: RequestRef): Promise<boolean> {
     const record = get(ref);
     if (
@@ -1916,6 +1949,16 @@ export const useRequestsStore = defineStore("requests", () => {
     }
     if (confirmedByJob && isHosted()) {
       const key = requestRefKey(ref);
+      if (
+        isDirectDeposit(record) &&
+        record.failure?.step === "swap" &&
+        sentNothingOn(job) &&
+        (await depositTakenBack(ref, sessionId))
+      ) {
+        devLog("requests", `retry for ${key} found its deposit taken back`, undefined, "warn");
+        await observe(ref, { source: "user", at: requestsNow(), event: "deposit-taken-back" });
+        return false;
+      }
       try {
         if (record.handoff === undefined) throw new Error("the record has no stored hand-off");
         const handoff = isDirectDeposit(record)

@@ -644,6 +644,7 @@ function applyUser(record: WithdrawalRecord, observation: UserObservation): With
     case "meld-submitted":
     case "deposit-skipped":
     case "deposit-accepted":
+    case "deposit-taken-back":
     case "recovery-token-picked":
       return record;
   }
