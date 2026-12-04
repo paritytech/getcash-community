@@ -28,14 +28,7 @@ import type { RequestRef } from "../../../utils/request-index";
 import { meldSellClient } from "../../../withdraw/meld-client";
 import { withdrawalRequestRef } from "../../../withdraw/rows";
 import { saleFeeDetails } from "../../../withdraw/sale-fees";
-import { bankRailCountries } from "~~/lib/region";
-import {
-  corridorOptions,
-  countryName,
-  isMethodDown,
-  methodMinimum,
-  namedCountry,
-} from "~~/lib/supported";
+import { corridorOptions, isMethodDown, methodMinimum, namedCountry } from "~~/lib/supported";
 import CurrencySelectScreen from "../../funding/routes/CurrencySelectScreen.vue";
 import ScreenShell from "../../ui/ScreenShell.vue";
 import MeldSellFeeDetailsScreen from "../MeldSellFeeDetailsScreen.vue";
@@ -141,19 +134,10 @@ function onBack() {
   }
 }
 
-/** The regions this method pays out in, from the live catalog; a bank payout only where the
- *  country has a rail. Null while the catalog is unread. */
-const pickerCountries = computed(() => {
-  const live = sale.countries.value;
-  const named = new Map((live ?? []).map((c) => [c.country, c.name]));
-  const base =
-    method === "bank"
-      ? bankRailCountries()
-          .map((country) => ({ country, name: named.get(country) ?? countryName(country) }))
-          .sort((a, b) => a.name.localeCompare(b.name))
-      : (live ?? []);
-  return corridorOptions(base, sale.corridors.value, method);
-});
+/** The live catalog's regions, greyed where this method does not pay out. Null while unread. */
+const pickerCountries = computed(() =>
+  corridorOptions(sale.countries.value ?? [], sale.corridors.value, method),
+);
 
 // IP-geo first, the device locale otherwise; live, so a late geo answer updates the pin in place.
 const detected = useDetectedCountry();
@@ -161,13 +145,6 @@ const detected = useDetectedCountry();
 /** False until the payout region is decided (geo answered, or the bounded wait fell back to the
  *  locale): undecided, the quote screen shows the row as a skeleton, not a provisional region. */
 const countryDecided = ref(false);
-
-/** The seller's detected region, pinned in the picker only while it is pickable there: a bank
- *  payout needs a rail, so only bank filters. */
-const detectedCountry = computed(() => {
-  if (detected.value === null) return null;
-  return method === "card" || bankRailCountries().includes(detected.value) ? detected.value : null;
-});
 
 const countryLabel = computed(() => namedCountry(sale.country.value, sale.countries.value));
 const corridor = computed(() => sale.corridors.value?.get(sale.country.value) ?? null);
@@ -522,7 +499,7 @@ onUnmounted(() => {
       :options="pickerCountries"
       :loading="sale.catalogLoading.value"
       :model-value="sale.country.value"
-      :detected="detectedCountry"
+      :detected="detected"
       placeholder="Search for a country"
       @pick="pickCountry"
       @retry="sale.loadCatalog()"
