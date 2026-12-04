@@ -436,15 +436,16 @@ const trapOf = (error, nowMs) => ({
 });
 
 /**
- * Marks a job still waiting for its deposit as cancelled. The record is kept, and a re-sent
- * hand-off re-arms it. A job that has seen funds is left running.
+ * Marks a job as cancelled while it waits for its deposit, or holds one on the price with nothing
+ * submitted. The record is kept, and a re-sent hand-off re-arms it. Any other job that has seen
+ * funds is left running.
  */
 export async function cancelFunding(params) {
   const input = readParams(params);
   const all = await loadJobs();
   const record = all[String(input.sessionId ?? "")];
   if (!record) return { sessionId: String(input.sessionId ?? ""), known: false };
-  if (waitingForDeposit(record) && record.phase !== "failed") {
+  if (record.phase !== "failed" && (waitingForDeposit(record) || heldOnPrice(record))) {
     fail(record, "cancelled", "cancelled by the surface");
     await saveJobs();
   }
@@ -494,12 +495,18 @@ export async function amendFunding(params) {
 /** True while new terms can replace the job's own: nothing was submitted, and the job waits for
  *  its deposit or holds one on the price, whether or not the deposit window ended that wait. */
 function takesNewTerms(record) {
-  if (record.done || record.state.xcmSubmitted || record.submitting !== undefined) return false;
-  // Past the first sight of funds a submit can still be owed its answer.
-  const onPrice = waitingOnPrice(record) && !conversionPending(record);
-  if (record.phase === "failed") return record.failure === "expired" && onPrice;
-  return record.state.fundsSeenAt === null || onPrice;
+  if (record.phase === "failed") return record.failure === "expired" && heldOnPrice(record);
+  return heldOnPrice(record) || (nothingSubmitted(record) && record.state.fundsSeenAt === null);
 }
+
+/** The funding leg is not over and no submit of its own is out. */
+const nothingSubmitted = (record) =>
+  !record.done && !record.state.xcmSubmitted && record.submitting === undefined;
+
+/** The job holds its deposit on the price with nothing submitted. Past the first sight of funds a
+ *  submit can still be owed its answer. */
+const heldOnPrice = (record) =>
+  nothingSubmitted(record) && waitingOnPrice(record) && !conversionPending(record);
 
 /** True while the funding leg waits for a deposit the pipeline has not yet taken. */
 const waitingForDeposit = (record) => !record.done && record.state.fundsSeenAt === null;
@@ -1015,9 +1022,10 @@ async function convert(record, env) {
     // The tick found a fork and failed after that: what the fork took goes here as it would
     // have at the end of the tick.
     followForks(record, submittedBefore, leftBefore);
-    // Any other fault once the funds were seen is not a wait on the price.
+    // Any other fault once the funds were seen is not a wait on the price, unless a cancel landed
+    // during this tick: the stopped job keeps its wait.
     if (error instanceof FundingPriceError) startPriceWait(record, route);
-    else if (!waitingForDeposit(record)) delete record.priceWaitSince;
+    else if (!waitingForDeposit(record) && record.phase !== "failed") delete record.priceWaitSince;
     throw error;
   }
   followForks(record, submittedBefore, leftBefore);
@@ -1169,6 +1177,8 @@ async function runConversion(record, env, job) {
           peoplePort.settlementBalance(ss58, CASH_SETTLEMENT, { at }),
         claimRegistered: record.claim != null,
         now: Date.now,
+        // A job cancelled while this tick ran sends nothing.
+        maySubmit: () => record.phase !== "failed",
         // Persisted before the broadcast leaves, so a wake mid-send knows a conversion may be
         // in flight.
         onBeforeSubmit: async (call) => {

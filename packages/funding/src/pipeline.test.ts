@@ -2761,6 +2761,21 @@ describe("the submit, and the arrival on People", () => {
     expect(held.txs).toEqual(["swap"]);
   });
 
+  it("sends, reports and records nothing of a submit the run no longer allows", async () => {
+    const world = funded();
+    const state = freshTickState();
+    const facts: string[] = [];
+    await expect(
+      drive(world, 1, state, POOL, undefined, {
+        maySubmit: () => false,
+        onConversion: (fact) => facts.push(fact.type),
+      }),
+    ).rejects.toThrow(/funding program not sent: the run was stopped during the tick/);
+    expect(world.state.txs).toHaveLength(0);
+    expect(facts).toEqual([]);
+    expect(state).toMatchObject({ attempts: 0, nonceAtSubmit: null });
+  });
+
   it("records the nonce and the People balance before the submit leaves, and keeps them with the block it landed in", async () => {
     const world = funded();
     world.state.underlyingPeople = 3n;

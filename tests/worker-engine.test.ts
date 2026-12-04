@@ -2046,6 +2046,39 @@ describe("worker funding engine", () => {
     expect((await engine.tickAllFunding()).ticked).toBe(1);
   });
 
+  it.each<[string, Tick, boolean]>([
+    ["found short at the swap", failedAtSwap(PRICE_SHORT), true],
+    ["with a submit owed its answer", shortWithSubmitOwed, false],
+    ["failed at the swap for another reason", failedAtSwap(FAULT), false],
+  ])(
+    "cancels a job that saw funds only while it holds them on the pool price with nothing sent: %s",
+    async (_name, tick, stops) => {
+      armSeams();
+      vi.useFakeTimers();
+      const engine = await freshEngine();
+      await engine.startFunding(JSON.stringify(HANDOFF));
+      mocks.tickOnce.mockImplementation(tick);
+      const since = Date.now();
+      await engine.tickAllFunding();
+
+      const answer = await engine.cancelFunding(JSON.stringify({ sessionId: "s-1" }));
+      if (!stops) {
+        expect(answer.failure).toBeUndefined();
+        expect((await engine.tickAllFunding()).ticked).toBe(1);
+        return;
+      }
+      expect(answer).toMatchObject({
+        phase: "failed",
+        failure: "cancelled",
+        priceWaitSince: since,
+      });
+      expect((await engine.tickAllFunding()).ticked).toBe(0);
+      await engine.startFunding(JSON.stringify(HANDOFF));
+      expect(storedJob()).toMatchObject({ phase: "starting", priceWaitSince: since });
+      expect(storedJob().failure).toBeUndefined();
+    },
+  );
+
   it("keeps a cancel that lands while a tick is reading the chain", async () => {
     armSeams();
     const engine = await freshEngine();
@@ -2056,6 +2089,31 @@ describe("worker funding engine", () => {
     });
     await engine.tickAllFunding();
     expect(storedJob()).toMatchObject({ phase: "failed", failure: "cancelled" });
+  });
+
+  it("lets a tick submit until a cancel lands on its job, which then keeps its wait on the price", async () => {
+    armSeams();
+    vi.useFakeTimers();
+    const engine = await freshEngine();
+    await engine.startFunding(JSON.stringify(HANDOFF));
+    mocks.tickOnce.mockImplementationOnce(failedAtSwap(PRICE_SHORT));
+    const since = Date.now();
+    await engine.tickAllFunding();
+
+    const maySubmit: boolean[] = [];
+    mocks.tickOnce.mockImplementationOnce(async (input: { maySubmit: () => boolean }) => {
+      maySubmit.push(input.maySubmit());
+      await engine.cancelFunding(JSON.stringify({ sessionId: "s-1" }));
+      maySubmit.push(input.maySubmit());
+      throw new Error("funding program not sent");
+    });
+    await engine.tickAllFunding();
+    expect(maySubmit).toEqual([true, false]);
+    expect(storedJob()).toMatchObject({
+      phase: "failed",
+      failure: "cancelled",
+      priceWaitSince: since,
+    });
   });
 
   it("counts only the time the worker was running toward the run bound", async () => {

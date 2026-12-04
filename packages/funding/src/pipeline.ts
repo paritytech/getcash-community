@@ -630,6 +630,8 @@ export interface TickOnceInput {
   onTx?: (info: { call: "swap"; txHash: string; block?: number }) => void;
   /** Reports swallowed in-tick conditions such as the shallow-pool fallback. */
   onTransientError?: (error: unknown) => void;
+  /** Whether the conversion may still go out, asked before anything of the submit is recorded. */
+  maySubmit?: () => boolean;
   /** Runs right before the broadcast, once `state` holds what a wake mid-send needs. */
   onBeforeSubmit?: (call: "swap") => Promise<void> | void;
   /** The conversion's progress as its submit shows it. */
@@ -774,6 +776,9 @@ async function submitConversion<Options>(
   // A lost submit found unmoved earlier this tick landed since; the next tick settles it.
   if (state.nonceAtSubmit !== null && nonce !== state.nonceAtSubmit) {
     throw new Error(`${what} not sent: the nonce moved during the tick, an earlier submit landed`);
+  }
+  if (input.maySubmit?.() === false) {
+    throw new Error(`${what} not sent: the run was stopped during the tick`);
   }
   state.nonceAtSubmit = nonce;
   state.peopleAtXcm = balances.underlyingPeople;
