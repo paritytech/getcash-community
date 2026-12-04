@@ -1,0 +1,54 @@
+{
+  "capturedAt": "2026-12-02T12:48:50.102Z",
+  "request": {
+    "dry": true,
+    "slippageTolerance": 100,
+    "depositType": "ORIGIN_CHAIN",
+    "destinationAsset": "nep141:eth-0xa0b86991c6218b36c1d19d4a2e9eb0ce3606eb48.omft.near",
+    "refundTo": "0x5bf8b7a445e539c45ae7b00fe283cc42e4b17730",
+    "refundType": "INTENTS",
+    "recipient": "0x5B38Da6a701c568545dCfcB03FcB875f56beddC4",
+    "recipientType": "DESTINATION_CHAIN",
+    "deadline": "2026-12-02T16:00:00.000Z",
+    "swapType": "FLEX_INPUT",
+    "originAsset": "nep141:tron-d28a265909efecdcee7c5028585214ea0b96f015.omft.near",
+    "amount": "150000000"
+  },
+  "response": {
+    "quote": {
+      "amountIn": "150000000",
+      "amountInFormatted": "150.0",
+      "amountInUsd": "149.860650000000",
+      "minAmountIn": "148500000",
+      "amountOut": "149380048",
+      "amountOutFormatted": "149.380048",
+      "amountOutUsd": "149.306104876240",
+      "minAmountOut": "147886247",
+      "timeEstimate": 87,
+      "refundFee": "0",
+      "withdrawFee": "300000"
+    },
+    "quoteRequest": {
+      "dry": true,
+      "depositMode": "SIMPLE",
+      "swapType": "FLEX_INPUT",
+      "slippageTolerance": 100,
+      "originAsset": "nep141:tron-d28a265909efecdcee7c5028585214ea0b96f015.omft.near",
+      "depositType": "ORIGIN_CHAIN",
+      "destinationAsset": "nep141:eth-0xa0b86991c6218b36c1d19d4a2e9eb0ce3606eb48.omft.near",
+      "amount": "150000000",
+      "refundTo": "0x5bf8b7a445e539c45ae7b00fe283cc42e4b17730",
+      "refundType": "INTENTS",
+      "recipient": "0x5B38Da6a701c568545dCfcB03FcB875f56beddC4",
+      "recipientType": "DESTINATION_CHAIN",
+      "deadline": "2026-12-02T16:00:00.000Z",
+      "confidentiality": "public",
+      "quoteWaitingTimeMs": 0,
+      "insured": false,
+      "appFees": []
+    },
+    "signature": "ed25519:5yhTdA6F8sXxH3aPz4982m8WNg74KowGLCjBCqPx4F5AEnePDs2f9T6eXVTGogDdnbkfh1hEoDdWv69kD3k7T6eZ",
+    "timestamp": "2026-12-02T12:48:49.755Z",
+    "correlationId": "d8b3b9b2-5958-4bcc-8357-672f6158e6d9"
+  }
+}
