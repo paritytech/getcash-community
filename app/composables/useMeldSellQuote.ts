@@ -19,7 +19,6 @@ import {
 } from "@getsome/meld";
 import type { ConversionRoute } from "@getsome/funding";
 import { OFFRAMP_LANE_ORDER } from "~~/lib/config";
-import { bankRailCountries, regionForCountry } from "~~/lib/region";
 import {
   countryName,
   fetchOfframpCorridor,
@@ -56,10 +55,6 @@ export interface MeldSellQuote {
 
 /** What a sale commits to its provider, and the sale the worker makes for it. */
 type SizedSale = { planck: bigint; backCash: bigint; route: ConversionRoute };
-
-/** How a sale pays out when the live catalog cannot say: Meld's payout codes, which the sell
- *  catalog names its methods by, not the buy side's card and bank codes. */
-const FALLBACK_PAYOUT_METHOD = { card: "PAYOUT_TO_CARD", bank: "PAYOUT_TO_BANK" } as const;
 
 /** The payout country the last sale was on. A route switch (bank to card) mounts a new sale, and
  *  the seller's choice should outlive it. */
@@ -98,8 +93,8 @@ async function sizeDirectSale(
 
 /**
  * The lanes a sale tries, best first: the ones the adapter found routing the method, in this
- * build's order (OFFRAMP_LANE_ORDER), any other dropped. A method with no lanes, from the static
- * fallback when the catalog is unreachable, sells PAS on Asset Hub as it always has.
+ * build's order (OFFRAMP_LANE_ORDER), any other dropped. A method the adapter sent without lanes
+ * sells PAS on Asset Hub.
  */
 export function laneCandidates(
   lanes: readonly OfframpLaneRef[] | undefined,
@@ -208,6 +203,7 @@ export function useMeldSellQuote(
   /** Price failures in a row; the screen gives up on retrying after the second. */
   const rateFailures = ref(0);
   let epoch = 0;
+  const label = method === "bank" ? "Bank" : "Card";
 
   function fail(kind: "unrouted" | "rate", message: string, why: string, thrown?: unknown): void {
     error.value = message;
@@ -235,29 +231,14 @@ export function useMeldSellQuote(
     if (read !== null) corridors.value = read;
   }
 
-  /**
-   * The payout currency and method for a region: the live corridor when discovery answers, the
-   * static table when it does not, with Meld's payout codes rather than the buy side's. Null when
-   * this method pays out nowhere in the region.
-   */
-  async function corridorFor(
-    cc: string,
-  ): Promise<{ fiat: string; paymentMethodType: string; lanes?: OfframpLaneRef[] } | null> {
+  /** The region's corridor, cut down to the lanes this build sells; null when it cannot be read. */
+  async function corridorFor(cc: string): Promise<SupportedCorridor | null> {
     const read = corridors.value?.get(cc) ?? (await fetchOfframpCorridor(cc));
-    const live = read === null ? null : sellableCorridor(read, OFFRAMP_LANE_ORDER);
-    if (live !== null) {
-      const [found] = methodsFor(live, method);
-      return found === undefined
-        ? null
-        : {
-            fiat: live.fiat,
-            paymentMethodType: found.paymentMethodType,
-            ...(found.lanes === undefined ? {} : { lanes: found.lanes }),
-          };
-    }
-    const region = regionForCountry(cc);
-    if (method === "bank" && !bankRailCountries().includes(region.country)) return null;
-    return { fiat: region.fiat, paymentMethodType: FALLBACK_PAYOUT_METHOD[method] };
+    return read && sellableCorridor(read, OFFRAMP_LANE_ORDER);
+  }
+
+  function failUnavailable(why: string): void {
+    fail("rate", `${label} payouts are not available right now.`, why);
   }
 
   /** Nothing routes here: this region alone, or every region the catalog knows, which is the
@@ -266,19 +247,9 @@ export function useMeldSellQuote(
     const routedAnywhere =
       corridors.value === null ||
       [...corridors.value.values()].some((c) => methodsFor(c, method).length > 0);
-    if (routedAnywhere) {
-      fail(
-        "unrouted",
-        `${method === "bank" ? "Bank" : "Card"} payout isn't available in this region`,
-        "unrouted",
-      );
-    } else {
-      fail(
-        "rate",
-        `${method === "bank" ? "Bank" : "Card"} payouts are not available right now.`,
-        "unavailable",
-      );
-    }
+    if (routedAnywhere)
+      fail("unrouted", `${label} payout isn't available in this region`, "unrouted");
+    else failUnavailable("unavailable");
   }
 
   /** Prices the sale for the current region. A newer call supersedes an older one. */
@@ -299,11 +270,16 @@ export function useMeldSellQuote(
       const corridor = await corridorFor(country.value);
       if (mine !== epoch) return;
       if (corridor === null) {
+        failUnavailable("catalog-unread");
+        return;
+      }
+      const [payout] = methodsFor(corridor, method);
+      if (payout === undefined) {
         failUnrouted();
         return;
       }
       // Best lane first; a lane whose providers will not quote falls through to the next.
-      const candidates = laneCandidates(corridor.lanes, OFFRAMP_LANE_ORDER);
+      const candidates = laneCandidates(payout.lanes, OFFRAMP_LANE_ORDER);
       // No lane this build sells routes here: the region's payout is unavailable, not passing.
       if (candidates.length === 0) {
         failUnrouted();
@@ -322,7 +298,7 @@ export function useMeldSellQuote(
             sourceCurrencyCode: token.meldCurrencyCode,
             sourceAmount: formatSellAmount(size.planck, token),
             destinationCurrencyCode: corridor.fiat,
-            paymentMethodType: corridor.paymentMethodType,
+            paymentMethodType: payout.paymentMethodType,
           });
           if (mine !== epoch) return;
           // The best line pays the seller the most; the fees come off the payout. Only providers
@@ -332,7 +308,7 @@ export function useMeldSellQuote(
           quote.value = {
             country: country.value,
             fiat: corridor.fiat,
-            paymentMethodType: corridor.paymentMethodType,
+            paymentMethodType: payout.paymentMethodType,
             cryptoAmount: size.planck,
             backCash: size.backCash,
             ...(code !== SELL_TOKEN.meldCurrencyCode ? { sellCode: code } : {}),
