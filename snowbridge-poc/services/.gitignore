@@ -3,3 +3,5 @@ node_modules/
 .env.payout
 .env.user
 data/
+.env.near
+.env.sim
