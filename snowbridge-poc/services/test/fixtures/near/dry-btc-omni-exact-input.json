@@ -1,0 +1,54 @@
+{
+  "capturedAt": "2026-12-03T10:52:19.863Z",
+  "request": {
+    "dry": true,
+    "slippageTolerance": 100,
+    "depositType": "ORIGIN_CHAIN",
+    "destinationAsset": "nep141:eth-0xa0b86991c6218b36c1d19d4a2e9eb0ce3606eb48.omft.near",
+    "refundTo": "0x5bf8b7a445e539c45ae7b00fe283cc42e4b17730",
+    "refundType": "INTENTS",
+    "recipient": "0x5B38Da6a701c568545dCfcB03FcB875f56beddC4",
+    "recipientType": "DESTINATION_CHAIN",
+    "deadline": "2026-12-03T16:00:00.000Z",
+    "swapType": "EXACT_INPUT",
+    "originAsset": "1cs_v1:btc:native:coin",
+    "amount": "200000"
+  },
+  "response": {
+    "quote": {
+      "amountIn": "200000",
+      "amountInFormatted": "0.002",
+      "amountInUsd": "106.144000000000",
+      "minAmountIn": "200000",
+      "amountOut": "105479435",
+      "amountOutFormatted": "105.479435",
+      "amountOutUsd": "105.384187070195",
+      "minAmountOut": "104424640",
+      "timeEstimate": 812,
+      "refundFee": "0",
+      "withdrawFee": "300000"
+    },
+    "quoteRequest": {
+      "dry": true,
+      "depositMode": "SIMPLE",
+      "swapType": "EXACT_INPUT",
+      "slippageTolerance": 100,
+      "originAsset": "1cs_v1:btc:native:coin",
+      "depositType": "ORIGIN_CHAIN",
+      "destinationAsset": "nep141:eth-0xa0b86991c6218b36c1d19d4a2e9eb0ce3606eb48.omft.near",
+      "amount": "200000",
+      "refundTo": "0x5bf8b7a445e539c45ae7b00fe283cc42e4b17730",
+      "refundType": "INTENTS",
+      "recipient": "0x5B38Da6a701c568545dCfcB03FcB875f56beddC4",
+      "recipientType": "DESTINATION_CHAIN",
+      "deadline": "2026-12-03T16:00:00.000Z",
+      "confidentiality": "public",
+      "quoteWaitingTimeMs": 0,
+      "insured": false,
+      "appFees": []
+    },
+    "signature": "ed25519:3bMsxRqktta62TF9UuFfuvRLnYR4hgJXkNreJ3Pq65sXRAcvYrdkMXee3c4PsR9s6bWv4B5ahJgc11BNXbAYVesQ",
+    "timestamp": "2026-12-03T10:52:19.506Z",
+    "correlationId": "3be3e6fe-4d0c-4464-aa43-5d5a70e80cdc"
+  }
+}
