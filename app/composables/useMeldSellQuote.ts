@@ -93,14 +93,12 @@ async function sizeDirectSale(
 
 /**
  * The lanes a sale tries, best first: the ones the adapter found routing the method, in this
- * build's order (OFFRAMP_LANE_ORDER), any other dropped. A method the adapter sent without lanes
- * sells PAS on Asset Hub.
+ * build's order (OFFRAMP_LANE_ORDER), any other dropped.
  */
 export function laneCandidates(
-  lanes: readonly OfframpLaneRef[] | undefined,
+  lanes: readonly OfframpLaneRef[],
   order: readonly MeldAssetId[],
 ): string[] {
-  if (lanes === undefined) return [SELL_TOKEN.meldCurrencyCode];
   return order.flatMap((asset) => lanes.find((l) => laneAsset(l) === asset)?.code ?? []);
 }
 
@@ -135,20 +133,20 @@ function laneLimits(
  * A corridor cut down to what this build sells: each method keeps only the lanes in `order` that
  * this build can sell, and a method left with none is dropped. The picker then greys the region and
  * the quote says the payout isn't available there, rather than trying no lane and calling it a
- * passing failure. A method that came without lanes is kept: it sells PAS on Asset Hub.
+ * passing failure.
  */
 export function sellableCorridor(
   corridor: SupportedCorridor,
   order: readonly MeldAssetId[],
 ): SupportedCorridor {
   const methods = corridor.methods.flatMap((method): SupportedMethod[] => {
-    if (method.lanes === undefined) return [method];
-    const lanes = method.lanes.filter((l) => {
+    const routed = method.lanes ?? [];
+    const lanes = routed.filter((l) => {
       const asset = laneAsset(l);
       return asset !== undefined && order.includes(asset) && isDirectSellCode(l.code);
     });
     if (lanes.length === 0) return [];
-    if (lanes.length === method.lanes.length) return [method];
+    if (lanes.length === routed.length) return [method];
     return [{ ...method, ...laneLimits(lanes, method), lanes }];
   });
   return { ...corridor, methods };
@@ -279,7 +277,7 @@ export function useMeldSellQuote(
         return;
       }
       // Best lane first; a lane whose providers will not quote falls through to the next.
-      const candidates = laneCandidates(payout.lanes, OFFRAMP_LANE_ORDER);
+      const candidates = laneCandidates(payout.lanes ?? [], OFFRAMP_LANE_ORDER);
       // No lane this build sells routes here: the region's payout is unavailable, not passing.
       if (candidates.length === 0) {
         failUnrouted();

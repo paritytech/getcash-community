@@ -33,10 +33,6 @@ describe("laneCandidates", () => {
     const found = [{ asset: "dot@assethub" as const, code: "DOT_RENAMED", chain: "assethub" }];
     expect(laneCandidates(found, ["dot@assethub"])).toEqual(["DOT_RENAMED"]);
   });
-
-  it("sells PAS on Asset Hub when the method came without lanes", () => {
-    expect(laneCandidates(undefined, ORDER)).toEqual(["DOT"]);
-  });
 });
 
 const method = (
@@ -99,9 +95,9 @@ describe("sellableCorridor", () => {
     expect([card?.min, card?.max]).toEqual(["10", "5000"]);
   });
 
-  it("keeps a method that came without lanes: it sells PAS on Asset Hub", () => {
+  it("drops a method that came without lanes", () => {
     const routed = corridor(method("card", undefined));
-    expect(sellableCorridor(routed, DIRECT)).toEqual(routed);
+    expect(sellableCorridor(routed, DIRECT).methods).toEqual([]);
   });
 });
 
