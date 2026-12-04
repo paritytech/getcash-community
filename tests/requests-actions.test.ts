@@ -29,6 +29,7 @@ import { projectFundingTopUps } from "../app/funding/top-ups";
 import { useRequestsStore } from "../app/stores/requests";
 import { useSessionStore, type ActiveFlowRecord } from "../app/stores/session";
 import { requestRefKey, requestRefOf, type RequestRef } from "../app/utils/request-index";
+import { routeCardEverywhere } from "./fixtures/card-catalog";
 import { awaitingDepositCryptoRecord, FIXTURE_NOW, submittedCardRecord } from "./fixtures/requests";
 
 /** How the mock world's Meld client answers a request to withdraw its pay page. Each card test
@@ -396,6 +397,7 @@ describe("requests store: foreground, clock and user actions", () => {
 
   it("a provider that refuses the withdrawal keeps the request", async () => {
     meldCancel.run = () => Promise.resolve({ outcome: "not-cancellable" });
+    routeCardEverywhere();
     const session = useSessionStore();
     const requests = useRequestsStore();
     session.setMethod("card");
@@ -417,6 +419,7 @@ describe("requests store: foreground, clock and user actions", () => {
 
   it("a dead adapter does not strand the cancel", async () => {
     meldCancel.run = () => Promise.reject(new Error("adapter down"));
+    routeCardEverywhere();
     const session = useSessionStore();
     const requests = useRequestsStore();
     session.setMethod("card");

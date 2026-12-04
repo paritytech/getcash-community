@@ -7,6 +7,7 @@ import { createPinia, setActivePinia } from "pinia";
 import { AccountId } from "polkadot-api";
 import { useRequestsStore } from "../app/stores/requests";
 import { useSessionStore } from "../app/stores/session";
+import { routeCardEverywhere } from "./fixtures/card-catalog";
 
 describe("session store: mock-world quote", () => {
   beforeEach(() => {
@@ -166,6 +167,10 @@ describe("session store: Polkadot direct deposit in the mock world", () => {
 describe("session store: Meld (card / bank) in the mock world", () => {
   beforeEach(() => {
     setActivePinia(createPinia());
+    routeCardEverywhere();
+  });
+  afterEach(() => {
+    vi.restoreAllMocks();
   });
 
   it("quotes a card purchase through the offline fake Meld client, in the region's fiat", async () => {

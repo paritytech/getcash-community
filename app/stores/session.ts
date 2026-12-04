@@ -49,9 +49,9 @@ import {
   type MeldQuoteRaw,
 } from "@getsome/meld";
 import { CASH_DECIMALS } from "@getsome/people";
-import { meldPaymentMethod, resolveMeldRegion } from "~~/lib/region";
 import { adapterFetch } from "~~/lib/adapter-fetch";
 import {
+  CatalogUnread,
   countryName,
   fetchCorridor,
   DEFAULT_MELD_DESTINATION,
@@ -715,31 +715,10 @@ export const useSessionStore = defineStore("session", () => {
     return meldCountry.value ?? "US";
   }
 
-  /** A corridor synthesized from the static region map, for when live discovery is unreachable.
-   *  Bounds are blank. */
-  function staticCorridor(region: { country: string; fiat: string }): SupportedCorridor {
-    const methods = (["card", "bank"] as const).flatMap((cat) => {
-      const pmt = meldPaymentMethod(cat, region.country);
-      return pmt === null
-        ? []
-        : [
-            {
-              paymentMethodType: pmt,
-              category: cat,
-              min: "",
-              max: "",
-              currency: region.fiat,
-              providers: [],
-            },
-          ];
-    });
-    return { country: region.country, fiat: region.fiat, methods };
-  }
-
   /**
    * Builds a Meld rail for each method of the chosen category the region can take right now, in
    * the corridor's order, for the token the route delivers; or signals that none is routed. The
-   * corridor read is that token's.
+   * corridor read is that token's; unread, it throws `CatalogUnread`.
    */
   async function buildMeldRails(route: ConversionRoute): Promise<
     | {
@@ -756,12 +735,10 @@ export const useSessionStore = defineStore("session", () => {
     const sourceId: SourceId = uiMethod === "card" ? "meld-card" : "meld-bank";
     const country = effectiveMeldCountry();
     const token = meldTokenOf(depositTokenOf(route));
-    // The live corridor is authoritative when discovery is reachable. Otherwise fall back to the
-    // static region map as a whole {country, fiat} tuple with a synthetic corridor. The caller
-    // assigns `meldCorridor` after its epoch guard.
-    const live = await fetchCorridor(token.meldAsset, country);
-    const region = live === null ? resolveMeldRegion(country) : { country, fiat: live.fiat };
-    const corridor = live ?? staticCorridor(region);
+    // The caller assigns `meldCorridor` after its epoch guard.
+    const corridor = await fetchCorridor(token.meldAsset, country);
+    if (corridor === null) throw new CatalogUnread();
+    const region = { country, fiat: corridor.fiat };
     const [first, ...rest] = methodsFor(corridor, uiMethod);
     if (first === undefined) return { unavailable: true, corridor };
     const meldBaseUrl = import.meta.env.VITE_MELD_BASE_URL as string | undefined;

@@ -9,7 +9,7 @@ import type { ConversionRoute } from "@getsome/funding";
 import { createMemoryKeyedStorage, setRecordStorage } from "../app/funding/requests/storage";
 import { useRequestsStore } from "../app/stores/requests";
 import { useSessionStore } from "../app/stores/session";
-import type { SupportedCorridor } from "../lib/supported";
+import { routeCardEverywhere } from "./fixtures/card-catalog";
 
 const BURNER = "14uAyRtbeRsrgERPLETm72yFPKW3oi3m4RX93arNwGQhsduC";
 const PSM: ConversionRoute = { tier: "psm", external: "USDT", feeRate: 1_000 };
@@ -33,23 +33,6 @@ vi.mock("../lib/faucet", () => ({
     faucet.calls.push(args);
     await faucet.broadcast();
   },
-}));
-vi.mock("../lib/supported", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("../lib/supported")>()),
-  fetchCorridor: async (_destination: string, country: string): Promise<SupportedCorridor> => ({
-    country,
-    fiat: "USD",
-    methods: [
-      {
-        paymentMethodType: "CREDIT_DEBIT_CARD",
-        category: "card",
-        min: "",
-        max: "",
-        currency: "USD",
-        providers: [],
-      },
-    ],
-  }),
 }));
 // The hosted world over the offline fakes, on the Meld rail the quote built, with an empty burner.
 vi.mock("../lib/coinage-live", async () => {
@@ -109,6 +92,7 @@ describe("Skip on a hosted Meld top-up", () => {
     faucet.calls.length = 0;
     faucet.broadcast = () => Promise.resolve();
     vi.spyOn(console, "warn").mockImplementation(() => {});
+    routeCardEverywhere();
   });
   afterEach(async () => {
     const requests = useRequestsStore();
