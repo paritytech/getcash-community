@@ -534,6 +534,12 @@ describe("top-up timeline, a wait on the pool price", () => {
       RECEIVED + 10 * MINUTE,
       "choosing",
     ],
+    [
+      "nothing once the top-up failed",
+      { ...waiting(RECEIVED), status: { kind: "failed", at: RECEIVED + HOUR, recoverable: true } },
+      RECEIVED + HOUR,
+      undefined,
+    ],
   ] satisfies [string, TopUpRecord, number, PriceWaitStage | undefined][])(
     "stages %s since Received",
     (_, topUp, now, stage) => {
@@ -1291,11 +1297,14 @@ describe("top-up timeline, failures", () => {
     },
   );
 
-  /** `polkadot` for a direct deposit of DOT. */
-  const directPolkadot = (facts: Partial<TopUpRecord>, cause: string): TopUpRecord => {
+  /** What makes the card fixture a direct deposit of DOT. */
+  const directDot = (): Pick<TopUpRecord, "ref" | "asset"> => {
     const { ref, asset } = cryptoRecord();
-    return polkadot({ ref, asset, ...facts }, cause);
+    return { ref, asset };
   };
+  /** `polkadot` for a direct deposit of DOT. */
+  const directPolkadot = (facts: Partial<TopUpRecord>, cause: string): TopUpRecord =>
+    polkadot({ ...directDot(), ...facts }, cause);
   const DOT_BACK: GetBackAction = { kind: "get-back", source: "DOT", from: "deposit-account" };
 
   it.each([
@@ -1318,6 +1327,35 @@ describe("top-up timeline, failures", () => {
       const failure = failureOf(topUp);
       expect(failure?.action).toEqual(TRY_AGAIN);
       expect(failure?.fallback).toEqual(fallback);
+    },
+  );
+
+  /** A top-up past its deposit whose worker stopped a wait on the price with `cause`. */
+  const stoppedOnPrice = (facts: Partial<TopUpRecord>, cause: string): TopUpRecord =>
+    failed(record(facts, { failure: cause, priceWaitSince: RECEIVED }), {
+      kind: "mint",
+      step: "swap",
+      recoverable: true,
+    });
+  const PAUSED = "This top-up is paused. Your DOT is on its own account.";
+
+  it.each([
+    ["pauses a direct deposit the window ended", directDot(), "expired", PAUSED, DOT_BACK],
+    ["pauses a direct deposit the buyer stopped", directDot(), "cancelled", PAUSED, DOT_BACK],
+    [
+      "words a card top-up as before",
+      {},
+      "expired",
+      `We couldn't add CASH to your balance. ${SAFE}`,
+      undefined,
+    ],
+  ] satisfies [string, Partial<TopUpRecord>, string, string, GetBackAction | undefined][])(
+    "%s on a wait on the price",
+    (_, facts, cause, text, fallback) => {
+      const timeline = createTopUpTimelines()(stoppedOnPrice(facts, cause), NOW);
+      expect(timeline && marks(timeline.view)).toBe("●●●●✕○○");
+      expect(timeline?.failure).toMatchObject({ text, action: TRY_AGAIN });
+      expect(timeline?.failure?.fallback).toEqual(fallback);
     },
   );
 });

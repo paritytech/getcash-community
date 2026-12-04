@@ -327,9 +327,14 @@ function recover(action: RecoveryAction) {
   if (action.kind === "from-balance") emit("recoverFromBalance");
   else emit("recoverDeposit");
 }
+/** Opens the guide to the deposit's key. A top-up that still waits on the price is stopped first:
+ *  the guide opens only once the worker has let the deposit go. */
+async function getBack() {
+  if (priceMoved.value === undefined || (await session.stopPriceWait())) emit("recover");
+}
 function act(action: PromptAction) {
   if (action.kind === "continue") void session.acceptDepositMismatch();
-  else if (action.kind === "get-back") emit("recover");
+  else if (action.kind === "get-back") void getBack();
   else recover(action);
 }
 
@@ -437,7 +442,7 @@ const { success, successShown, successPlaying, drawn, band } = useJourneySuccess
       <CopiedPill v-if="endedRows.length" />
 
       <!-- What the band's prompt offers, the main one first, the other way quiet under it. Above
-           them, why the last Continue did not go through. -->
+           them, why the last one pressed did not go through. -->
       <div v-if="promptActions.length > 0" class="mt-auto flex flex-col gap-2">
         <p v-if="priceMoved && session.mismatchError" class="text-center text-body-m text-fg-error">
           {{ session.mismatchError }}
@@ -446,7 +451,7 @@ const { success, successShown, successPlaying, drawn, band } = useJourneySuccess
           v-for="(action, index) in promptActions"
           :key="action.kind"
           :variant="index === 0 ? 'primary' : 'ghost'"
-          :disabled="session.acceptingMismatch"
+          :disabled="session.acceptingMismatch || session.stoppingPriceWait"
           @click="act(action)"
         >
           <CashText :text="promptLabel(action)" />

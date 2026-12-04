@@ -1,12 +1,13 @@
 // A direct deposit that has waited ten minutes on the pool's price is priced as a mismatch is:
 // what its account holds, on the top-up's own route, and again once the price has aged. Continue
-// takes that figure as the top-up's new amount.
+// takes that figure as the top-up's new amount; the deposit's way back stops the worker first.
 
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createPinia, setActivePinia } from "pinia";
 import { depositWindowFor } from "../app/funding/config";
 import { migrateRecord } from "../app/funding/requests/migrate";
 import {
+  FUNDING_PAUSED_REASON,
   setRequestsClock,
   type TopUpRecord,
   type WorkerHandoffPayload,
@@ -15,18 +16,20 @@ import {
   createMemoryKeyedStorage,
   setMirrorStorage,
   setRecordStorage,
+  WORKER_JOBS_KEY,
+  type KeyedStorage,
 } from "../app/funding/requests/storage";
 import { useRequestsStore } from "../app/stores/requests";
 import { useSessionStore } from "../app/stores/session";
 import { requestRefOf } from "../app/utils/request-index";
 import { awaitingDepositCryptoRecord, FIXTURE_NOW } from "./fixtures/requests";
 
-const { quote, amend } = vi.hoisted(() => ({ quote: vi.fn(), amend: vi.fn(async () => {}) }));
+const { quote, call } = vi.hoisted(() => ({ quote: vi.fn(), call: vi.fn(async () => {}) }));
 vi.mock("@getsome/funding", async (importActual) => ({
   ...(await importActual<typeof import("@getsome/funding")>()),
   quoteDepositValue: quote,
 }));
-vi.mock("../lib/worker-rpc", () => ({ getStorageWorkerManager: () => ({ call: amend }) }));
+vi.mock("../lib/worker-rpc", () => ({ getStorageWorkerManager: () => ({ call }) }));
 vi.mock("../lib/host-chain", () => ({
   ASSET_HUB: "asset-hub",
   PEOPLE: "people",
@@ -76,14 +79,17 @@ function waiting(): TopUpRecord {
 }
 
 describe("a top-up on screen that waits on the price", () => {
+  let host: KeyedStorage;
+
   beforeEach(() => {
     vi.useFakeTimers({ now: FIXTURE_NOW + 10 * MINUTE, toFake: ["Date"] });
     setRequestsClock(() => Date.now());
     setActivePinia(createPinia());
-    setRecordStorage(createMemoryKeyedStorage());
+    host = createMemoryKeyedStorage();
+    setRecordStorage(host);
     setMirrorStorage(null);
     quote.mockReset();
-    amend.mockClear();
+    call.mockReset();
   });
   afterEach(async () => {
     await useRequestsStore().flush();
@@ -129,7 +135,7 @@ describe("a top-up on screen that waits on the price", () => {
     const depositExpiresAt = Date.now() + depositWindowFor("crypto");
 
     expect(await session.acceptDepositMismatch()).toBe(true);
-    expect(amend).toHaveBeenCalledExactlyOnceWith(
+    expect(call).toHaveBeenCalledExactlyOnceWith(
       "amendFunding",
       expect.objectContaining({
         sessionId: "dot-assethub:3",
@@ -143,5 +149,44 @@ describe("a top-up on screen that waits on the price", () => {
     });
     expect(session.amountHuman).toBe("23.3");
     expect(restarted).not.toHaveBeenCalled();
+  });
+
+  /** The worker's answer to a stop, as it stores the job before it answers. */
+  const workerLeaves = (job: object) =>
+    call.mockImplementationOnce(() =>
+      host.write(WORKER_JOBS_KEY, JSON.stringify({ "dot-assethub:3": { done: false, ...job } })),
+    );
+
+  it("pauses once the worker let the deposit go, before the buyer takes it back", async () => {
+    const { requests, session } = await priced();
+    workerLeaves({ phase: "failed", failure: "cancelled", priceWaitSince: FIXTURE_NOW });
+
+    expect(await session.stopPriceWait()).toBe(true);
+    expect(call).toHaveBeenCalledExactlyOnceWith("cancelFunding", { sessionId: "dot-assethub:3" });
+    expect(requests.get(REF)).toMatchObject({
+      status: { kind: "failed", recoverable: true },
+      failure: { message: FUNDING_PAUSED_REASON },
+    });
+    expect(session.heldDeposit).toBeNull();
+    expect(session.mismatchError).toBeNull();
+  });
+
+  it("leaves a deposit the worker is converting where it is", async () => {
+    const { requests, session } = await priced();
+    workerLeaves({ phase: "swap", state: { fundsSeenAt: Date.now() } });
+
+    expect(await session.stopPriceWait()).toBe(false);
+    expect(requests.get(REF)?.status.kind).toBe("converting");
+    expect(session.mismatchError).toBeNull();
+  });
+
+  it("says so when the worker could not be asked, and keeps waiting", async () => {
+    const { requests, session } = await priced();
+    call.mockRejectedValueOnce(new Error("timeout"));
+
+    expect(await session.stopPriceWait()).toBe(false);
+    expect(session.mismatchError).toBe("Couldn't pause this top-up. Try again in a moment.");
+    expect(requests.get(REF)?.status.kind).toBe("deposit-seen");
+    expect(session.heldDeposit).not.toBeNull();
   });
 });

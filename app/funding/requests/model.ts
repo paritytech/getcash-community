@@ -81,6 +81,9 @@ export const DEPOSIT_EXPIRED_REASON = "Channel expired";
  *  the request's own address and a retry re-runs the mint. */
 export const FUNDING_HELD_REASON =
   "CASH can't be minted right now. Your funds are safe at this request's deposit address; try again later.";
+/** A direct deposit's wait on the pool's price stopped, by the buyer or with the deposit window: the
+ *  deposit stays on the request's own address and a retry goes on waiting. */
+export const FUNDING_PAUSED_REASON = "This top-up is paused.";
 /** Window for the purse's payment to reach a withdrawal's key before the request expires. */
 export const PAYMENT_WINDOW_MS = 1_800_000;
 /** How long a fiat sale waits for its purse to be asked, through the seller's KYC and after the
@@ -1104,16 +1107,36 @@ export function depositLeftAtOf(
   return worker.depositLeftAt ?? record.depositDroppedAt;
 }
 
-/** Since when the worker has held the deposit for the pool's price, while it does. The worker
- *  stamps any money on the account, a direct deposit short of the amount asked included, so its
- *  word counts only once the record took the deposit: not while the deposit is awaited, nor on a
- *  record that ended there. */
-export function priceWaitSinceOf(
+/** The worker's stamp of when it first held the deposit for the pool's price, which a job that
+ *  failed on that wait keeps. The worker stamps any money on the account, a direct deposit short
+ *  of the amount asked included, so its word counts only once the record took the deposit: not
+ *  while the deposit is awaited, nor on a record that ended there. */
+export function priceWaitStampOf(
   record: Pick<TopUpRecord, "status" | "failure" | "witnesses">,
 ): number | undefined {
   const worker = record.witnesses.worker;
   if (worker?.known !== true || topUpRankOf(record) === 0) return undefined;
   return worker.priceWaitSince;
+}
+
+/** Since when the worker has held the deposit for the pool's price, while it does: a top-up that
+ *  failed waits no longer, whatever its job kept. */
+export const priceWaitSinceOf = (
+  record: Pick<TopUpRecord, "status" | "failure" | "witnesses">,
+): number | undefined => (record.status.kind === "failed" ? undefined : priceWaitStampOf(record));
+
+/** A direct deposit whose wait on the pool's price the worker stopped with the deposit still on
+ *  its account: the buyer asked for it back, or the deposit window ended the wait. */
+export function pausedOnPrice(
+  record: Pick<TopUpRecord, "ref" | "status" | "failure" | "witnesses">,
+): boolean {
+  const worker = record.witnesses.worker;
+  return (
+    isDirectDeposit(record) &&
+    worker?.known === true &&
+    (worker.failure === "expired" || worker.failure === "cancelled") &&
+    priceWaitStampOf(record) !== undefined
+  );
 }
 
 /** What the app last read on the top-up's own account, in base units of the token its route

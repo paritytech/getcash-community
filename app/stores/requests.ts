@@ -48,6 +48,7 @@ import {
   isWithdrawal,
   burnerAddressOf,
   paymentOutOfRound,
+  pausedOnPrice,
   paymentTaken,
   paymentWatchUntil,
   priceWaitSinceOf,
@@ -1859,12 +1860,30 @@ export const useRequestsStore = defineStore("requests", () => {
     return "ok";
   }
 
+  /** Asks the worker to stop a top-up's job, and applies the job it left as the worker's word.
+   *  True when the job stopped: it waited for its deposit or held it on the price, with nothing
+   *  submitted, and the deposit is the buyer's to move. False when a conversion is out, which the
+   *  worker leaves running. Throws when the worker did not answer or its job could not be read. */
+  async function stopJob(ref: RequestRef): Promise<boolean> {
+    const sessionId = workerSessionId(effectiveSourceId(ref), ref.tradeN);
+    const { getStorageWorkerManager } = await import("~~/lib/worker-rpc");
+    await getStorageWorkerManager().call("cancelFunding", { sessionId });
+    // The worker stores the job before it answers.
+    const job = (await readWorkerJobs())[sessionId];
+    if (job === undefined) throw new Error(`the worker has no job ${sessionId} to read`);
+    const view = jobView(job);
+    await observe(ref, { source: "worker", at: requestsNow(), job: view });
+    return view.phase === "failed";
+  }
+
   /** A user retry: only a recoverably failed record whose failure the worker's job, or core's
    *  own failed witness, confirms is moved back into the pipeline. A failure the job confirms
    *  first has the stored hand-off re-sent, hosted: the deposit is in, and the worker re-arms a
    *  failed job on a re-sent hand-off; left alone, its next read would fail the record again. A
-   *  hand-off that could not be sent is noted on the entry and the record stays failed. The job
-   *  poll runs again once the record moves. */
+   *  direct deposit's is sent with a fresh deposit window: the worker re-arms the job on the
+   *  hand-off's own, and past the stored one it would end a wait on the price at once. A hand-off
+   *  that could not be sent is noted on the entry and the record stays failed. The job poll runs
+   *  again once the record moves. */
   async function retry(ref: RequestRef): Promise<boolean> {
     const record = get(ref);
     if (
@@ -1884,7 +1903,8 @@ export const useRequestsStore = defineStore("requests", () => {
       (job.failure === "shortfall" ||
         job.failure === "timeout" ||
         job.failure === "claim" ||
-        job.failure === "held");
+        job.failure === "held" ||
+        pausedOnPrice(record));
     if (!confirmedByJob && record.witnesses.core?.phase !== "failed") {
       devLog(
         "requests",
@@ -1898,8 +1918,11 @@ export const useRequestsStore = defineStore("requests", () => {
       const key = requestRefKey(ref);
       try {
         if (record.handoff === undefined) throw new Error("the record has no stored hand-off");
+        const handoff = isDirectDeposit(record)
+          ? withFreshDepositWindow(record.handoff, record.route, requestsNow())
+          : record.handoff;
         const { getStorageWorkerManager } = await import("~~/lib/worker-rpc");
-        await sendHandoff(getStorageWorkerManager(), sessionId, record.handoff);
+        await sendHandoff(getStorageWorkerManager(), sessionId, handoff);
         patchEntry(key, ({ handoffError: _cleared, ...sent }) => sent);
       } catch (e) {
         const handoffError = messageOf(e);
@@ -3571,6 +3594,7 @@ export const useRequestsStore = defineStore("requests", () => {
     meldAwaitingBuyer,
     leave,
     cancel,
+    stopJob,
     retry,
     requestRecoveryPayment,
     pickRecoveryToken,

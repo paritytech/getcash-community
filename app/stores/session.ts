@@ -1976,7 +1976,7 @@ export const useSessionStore = defineStore("session", () => {
     mismatchPrice.value?.key === key && now - mismatchPrice.value.at < MISMATCH_PRICE_FRESH_MS;
   /** Continue is on its way. */
   const acceptingMismatch = ref(false);
-  /** Why the last Continue did not go through. */
+  /** Why the last Continue, or the last stop of a wait on the price, did not go through. */
   const mismatchError = ref<string | null>(null);
 
   /** The request on screen is a direct deposit whose wait on the price is the buyer's to decide.
@@ -2230,6 +2230,32 @@ export const useSessionStore = defineStore("session", () => {
       return false;
     } finally {
       acceptingMismatch.value = false;
+    }
+  }
+
+  /** The worker is being asked to let the deposit go. */
+  const stoppingPriceWait = ref(false);
+
+  /**
+   * Stops the wait on the price of the request on screen, before the buyer takes the deposit back
+   * with the key: the worker's answer reaches the record, and a job that stopped pauses the
+   * top-up. False when the deposit is not the buyer's to move: the worker is converting it, and
+   * the record moves on by itself, or the worker could not be asked, with the reason on
+   * `mismatchError`.
+   */
+  async function stopPriceWait(): Promise<boolean> {
+    const record = requests.foregroundRecord;
+    if (record === null || acceptingMismatch.value || stoppingPriceWait.value) return false;
+    stoppingPriceWait.value = true;
+    mismatchError.value = null;
+    try {
+      return await requests.stopJob(record.ref);
+    } catch (e) {
+      devLog("coinage", "could not stop the wait on the price", e, "warn");
+      mismatchError.value = "Couldn't pause this top-up. Try again in a moment.";
+      return false;
+    } finally {
+      stoppingPriceWait.value = false;
     }
   }
 
@@ -2599,6 +2625,8 @@ export const useSessionStore = defineStore("session", () => {
     acceptingMismatch,
     mismatchError,
     acceptDepositMismatch,
+    stoppingPriceWait,
+    stopPriceWait,
     revealDepositSecret,
     simulateMeldPayment,
     pollMeldStatus,

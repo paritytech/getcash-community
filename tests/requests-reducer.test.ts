@@ -8,6 +8,7 @@ import {
   DEPOSIT_EXPIRED_REASON,
   depositGone,
   FUNDING_HELD_REASON,
+  FUNDING_PAUSED_REASON,
   paymentWatchUntil,
   PROVISIONAL_REVERT_MS,
   type DepositSeenVia,
@@ -565,6 +566,39 @@ describe("request reducer: top-up transitions", () => {
       failure: "expired",
     });
   });
+
+  it.each(["expired", "cancelled"])(
+    "worker %s on a wait on the price → failed(recoverable) in the app's words, a direct deposit only",
+    (failure) => {
+      const stopped = worker(
+        at(3),
+        job({
+          phase: "failed",
+          failure,
+          lastError: "cancelled by the surface",
+          priceWaitSince: at(2),
+          lastTickAt: at(3),
+        }),
+      );
+      const paused = reduce(reduce(awaiting(), chain(at(1), FUNDS, "finalized")), stopped);
+      expect(paused.status).toEqual({ kind: "failed", at: at(3), recoverable: true });
+      expect(paused.failure).toEqual({
+        kind: "mint",
+        step: "swap",
+        message: FUNDING_PAUSED_REASON,
+        recoverable: true,
+      });
+      expect(paused.failureReason).toBe(FUNDING_PAUSED_REASON);
+
+      const retried = reduce(paused, { source: "user", at: at(4), event: "retry" });
+      expect(retried.status).toEqual({ kind: "converting", at: at(4), step: "swap" });
+
+      const paid = reduce(card(), chain(at(1), FUNDS, "finalized"));
+      const ignored = reduce(paid, stopped);
+      expect(ignored.status).toEqual(paid.status);
+      expect(ignored.failure).toBeUndefined();
+    },
+  );
 
   it("worker claim failure → failed(recoverable) at the mint step; user retry → claiming", () => {
     const CLAIM_SHORT = "the host settled the claim short";

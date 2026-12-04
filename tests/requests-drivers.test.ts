@@ -578,7 +578,7 @@ describe("requests store: the hand-off step", () => {
     expect(worker.calls).toEqual([startFunding("dot-assethub:3", LEGACY_HANDOFF)]);
   });
 
-  it("retry re-sends the stored hand-off and restarts the job poll", async () => {
+  it("retry re-sends a direct deposit's hand-off on a fresh window and restarts the job poll", async () => {
     vi.useFakeTimers();
     const requests = useRequestsStore();
     await requests.create(AWAITING_REF, {
@@ -606,9 +606,14 @@ describe("requests store: the hand-off step", () => {
     await writeJobs({ "dot-assethub:3": FAILED_JOB });
     requests.stopJobPoll();
 
-    // The stored hand-off goes to the worker as it is, and the record is back in the conversion.
+    // The stored hand-off goes to the worker with a deposit window that opens now, and the record
+    // is back in the conversion.
+    const resent = startFunding("dot-assethub:3", {
+      ...AWAITING_HANDOFF,
+      depositExpiresAt: FIXTURE_NOW + DEFAULT_DEPOSIT_WINDOW_MS,
+    });
     expect(await requests.retry(AWAITING_REF)).toBe(true);
-    expect(worker.calls).toEqual([startFunding("dot-assethub:3", AWAITING_HANDOFF)]);
+    expect(worker.calls).toEqual([resent]);
     expect(requests.get(AWAITING_REF)).toMatchObject({
       status: { kind: "converting", at: FIXTURE_NOW, step: "swap" },
     });
@@ -646,7 +651,7 @@ describe("requests store: the hand-off step", () => {
     await untilHeartbeatWait();
     await vi.advanceTimersByTimeAsync(WORKER_READY_MS + 500);
     expect(await retried).toBe(false);
-    expect(worker.calls).toEqual([startFunding("dot-assethub:3", AWAITING_HANDOFF)]);
+    expect(worker.calls).toEqual([resent]);
     expect(requests.get(AWAITING_REF)?.status.kind).toBe("failed");
     expect(requests.entries[requestRefKey(AWAITING_REF)]?.handoffError).toBe(NOT_RUNNING);
     expect(console.warn).toHaveBeenCalledWith(

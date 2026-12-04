@@ -559,16 +559,22 @@ describe("requests store: foreground, clock and user actions", () => {
     expect(requests.get(AWAITING_REF)?.failure).toBeUndefined();
   });
 
-  it("retry admits a job the worker holds after the PSM refused the mint", async () => {
+  it.each([
+    ["a job the worker holds after the PSM refused the mint", { failure: "held" }],
+    [
+      "a direct deposit's job stopped on a wait on the price",
+      { failure: "cancelled", priceWaitSince: at(1) },
+    ],
+  ])("retry admits %s", async (_, ending) => {
     setRequestsClock(() => FIXTURE_NOW);
     const requests = useRequestsStore();
     await requests.create(AWAITING_REF, migrated(awaitingDepositCryptoRecord));
     await requests.observe(AWAITING_REF, workerSwap(at(1)));
-    const held = { phase: "failed", failure: "held", done: false, lastTickAt: at(2) };
+    const failed = { phase: "failed", done: false, lastTickAt: at(2), ...ending };
     await requests.observe(AWAITING_REF, {
       source: "worker",
       at: at(2),
-      job: { ...held, fundsSeenAt: at(1), claim: null },
+      job: { ...failed, fundsSeenAt: at(1), claim: null },
     });
     expect(requests.get(AWAITING_REF)?.status).toEqual({
       kind: "failed",
@@ -577,7 +583,7 @@ describe("requests store: foreground, clock and user actions", () => {
     });
     await host.write(
       WORKER_JOBS_KEY,
-      JSON.stringify({ [AWAITING_JOB_ID]: { ...held, state: { fundsSeenAt: at(1) } } }),
+      JSON.stringify({ [AWAITING_JOB_ID]: { ...failed, state: { fundsSeenAt: at(1) } } }),
     );
 
     expect(await requests.retry(AWAITING_REF)).toBe(true);

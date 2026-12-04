@@ -4,8 +4,10 @@
 import { cashAmount } from "../../utils/cash";
 import {
   depositLeftAtOf,
+  FUNDING_PAUSED_REASON,
   isDirectDeposit,
-  priceWaitSinceOf,
+  pausedOnPrice,
+  priceWaitStampOf,
   type TopUpRecord,
 } from "../requests/model";
 import { mintedOf } from "../requests/views";
@@ -77,7 +79,7 @@ const settledAt = ({ status, settledAt }: TopUpRecord): number | undefined =>
 export function polkadotMilestones(record: TopUpRecord): PolkadotMilestones {
   const byWorker = earlierFact(
     factAt(workerOf(record)?.fundsSeenAt ?? undefined),
-    factAt(priceWaitSinceOf(record)),
+    factAt(priceWaitStampOf(record)),
   );
   return {
     received: earlierFact(byWorker, factAt(record.observedAt?.["final-on-burner"])),
@@ -235,11 +237,12 @@ const POLKADOT_FAILURES = {
 const ADDED: MilestoneIndex = 6;
 const MOVED: MilestoneIndex = 5;
 
-type PolkadotCause = keyof typeof POLKADOT_FAILURES;
+type PolkadotCause = keyof typeof POLKADOT_FAILURES | "paused";
 
 /** The cause of a Polkadot part failure, from the worker's failure and the red milestone. A
  *  failure the worker did not name is core's, which fails only the claim. */
 function polkadotCause(record: TopUpRecord, failed: number): PolkadotCause {
+  if (pausedOnPrice(record)) return "paused";
   switch (workerOf(record)?.failure) {
     case "held":
       return "held";
@@ -253,24 +256,29 @@ function polkadotCause(record: TopUpRecord, failed: number): PolkadotCause {
   }
 }
 
-/** A direct deposit already tried again that is still the token sent, on the top-up's own
- *  account. Past the conversion the money is CASH, so no other cause counts. */
+/** A direct deposit that is still the token sent, on the top-up's own account: a paused one, or
+ *  one already tried again. Past the conversion the money is CASH, so no other cause counts. */
 const stillDeposited = (record: TopUpRecord, cause: PolkadotCause): boolean =>
-  isDirectDeposit(record) &&
-  (record.retries ?? 0) > 0 &&
-  (cause === "held" || cause === "conversionTimeout");
+  cause === "paused" ||
+  (isDirectDeposit(record) &&
+    (record.retries ?? 0) > 0 &&
+    (cause === "held" || cause === "conversionTimeout"));
 
 /** The failure of a top-up past the provider's part: the conversion, the move or the claim. Absent
- *  for any other failure. */
+ *  for any other failure. A paused top-up names its token as the way back does. */
 export function polkadotFailure(record: TopUpRecord, failed: number): PartFailure | undefined {
   const failure = record.failure;
   if (failure?.kind !== "mint" && failure?.kind !== "under-credit") return undefined;
   const cause = polkadotCause(record, failed);
-  const text = POLKADOT_FAILURES[cause];
+  const back = depositBack(record);
+  const text =
+    cause === "paused"
+      ? `${FUNDING_PAUSED_REASON} Your ${back.source} is on its own account.`
+      : POLKADOT_FAILURES[cause];
   if (!failure.recoverable) return { text, action: CLOSE };
   return {
     text,
     action: TRY_AGAIN,
-    ...(stillDeposited(record, cause) ? { fallback: depositBack(record) } : {}),
+    ...(stillDeposited(record, cause) ? { fallback: back } : {}),
   };
 }

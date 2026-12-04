@@ -7,6 +7,7 @@ import {
   CONVERTING_STEP_ORDER,
   DEPOSIT_EXPIRED_REASON,
   FUNDING_HELD_REASON,
+  FUNDING_PAUSED_REASON,
   PROVISIONAL_REVERT_MS,
   SIGHTING_DROPPED_AFTER_MS,
   buyerPaid,
@@ -16,6 +17,7 @@ import {
   isConvertingStep,
   isDirectDeposit,
   isTerminal,
+  pausedOnPrice,
   priceWaitSinceOf,
   rankOf,
   seenOnBurner,
@@ -463,6 +465,16 @@ function applyWorker(record: TopUpRecord, at: number, job: WorkerJobView | null)
         kind: "mint",
         step: rank >= 3 ? "mint" : "swap",
         message: FUNDING_HELD_REASON,
+        recoverable: true,
+      });
+    }
+    if (pausedOnPrice(next)) {
+      // The wait on the price stopped with the deposit still on the burner: recoverable, since a
+      // re-sent hand-off re-arms the job to go on waiting. The buyer reads the app's own words.
+      return failed(next, at, {
+        kind: "mint",
+        step: rank >= 3 ? "mint" : "swap",
+        message: FUNDING_PAUSED_REASON,
         recoverable: true,
       });
     }
