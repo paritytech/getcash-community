@@ -81,22 +81,19 @@ function copy(text: string | null) {
     <template #actions>
       <div class="flex flex-col pt-6">
         <CopiedPill />
-        <div class="grid grid-cols-2 gap-2">
-          <PillButton variant="tertiary" @click="emit('changeToken')">Change token</PillButton>
-          <!-- The waiting word is a button in shape only, as on the deposit screen. -->
-          <button
-            type="button"
-            class="flex h-12 items-center justify-center gap-2 rounded-full bg-action-tertiary px-2 text-label-l whitespace-nowrap text-fg-primary disabled:opacity-100"
-            role="status"
-            disabled
-          >
-            <span
-              class="size-4 shrink-0 animate-spin rounded-full border-[1.5px] border-fg-primary border-r-transparent"
-              aria-hidden="true"
-            />
-            <span>Waiting for funds</span>
-          </button>
-        </div>
+        <p
+          role="status"
+          class="flex items-center justify-center gap-2 text-body-m text-fg-secondary"
+        >
+          <span
+            class="size-4 shrink-0 animate-spin rounded-full border-[1.5px] border-fg-secondary border-r-transparent"
+            aria-hidden="true"
+          />
+          Waiting for funds
+        </p>
+        <PillButton variant="tertiary" class="mt-3 w-full" @click="emit('changeToken')">
+          Change token
+        </PillButton>
       </div>
     </template>
   </ScreenFrame>

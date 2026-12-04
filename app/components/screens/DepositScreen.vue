@@ -143,8 +143,8 @@ function copy(target: "amount" | "address") {
       <span class="size-6 shrink-0 animate-pulse rounded-full bg-action-disabled" />
     </div>
     <template #actions>
-      <div class="grid grid-cols-2 gap-2 pt-6">
-        <span class="h-12 animate-pulse rounded-full bg-action-disabled" />
+      <!-- The padding keeps the status line's room, so the rows hold still when it appears. -->
+      <div class="flex flex-col pt-14">
         <span class="h-12 animate-pulse rounded-full bg-action-disabled" />
       </div>
     </template>
@@ -197,30 +197,21 @@ function copy(target: "amount" | "address") {
     <template #actions>
       <div class="flex flex-col pt-6">
         <CopiedPill />
+        <p
+          role="status"
+          class="flex items-center justify-center gap-2 text-body-m text-fg-secondary"
+        >
+          <span
+            class="size-4 shrink-0 animate-spin rounded-full border-[1.5px] border-fg-secondary border-r-transparent"
+            aria-hidden="true"
+          />
+          Waiting for funds
+        </p>
         <!-- Cancel asks the route for the confirmation screen; offered only while nothing has
            been paid. -->
-        <div class="grid grid-cols-2 gap-2">
-          <button
-            v-if="showCancel"
-            type="button"
-            class="h-12 rounded-full bg-status-error text-label-l text-fg-static-white transition-colors hover:bg-status-error-hover"
-            @click="emit('cancel')"
-          >
-            Cancel
-          </button>
-          <button
-            type="button"
-            class="flex h-12 items-center justify-center gap-2 rounded-full bg-action-tertiary px-2 text-label-l whitespace-nowrap text-fg-primary disabled:opacity-100"
-            :class="showCancel ? '' : 'col-span-2'"
-            disabled
-          >
-            <span
-              class="size-4 shrink-0 animate-spin rounded-full border-[1.5px] border-fg-primary border-r-transparent"
-              aria-hidden="true"
-            />
-            <span>Waiting for funds</span>
-          </button>
-        </div>
+        <PillButton v-if="showCancel" variant="danger" class="mt-3 w-full" @click="emit('cancel')">
+          Cancel
+        </PillButton>
       </div>
     </template>
   </ScreenFrame>

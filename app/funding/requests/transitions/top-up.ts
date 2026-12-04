@@ -7,6 +7,7 @@ import {
   CONVERTING_STEP_ORDER,
   DEPOSIT_EXPIRED_REASON,
   FUNDING_HELD_REASON,
+  FUNDING_PAUSED_REASON,
   PROVISIONAL_REVERT_MS,
   SIGHTING_DROPPED_AFTER_MS,
   buyerPaid,
@@ -16,6 +17,8 @@ import {
   isConvertingStep,
   isDirectDeposit,
   isTerminal,
+  pausedOnPrice,
+  priceWaitSinceOf,
   rankOf,
   seenOnBurner,
   type ConvertingStep,
@@ -363,6 +366,7 @@ function workerWitness(job: WorkerJobView, at: number): Witnesses["worker"] {
     done: job.done,
     fundsSeenAt: job.fundsSeenAt,
     ...(job.depositLeftAt === undefined ? {} : { depositLeftAt: job.depositLeftAt }),
+    ...(job.priceWaitSince === undefined ? {} : { priceWaitSince: job.priceWaitSince }),
     lastTickAt: job.lastTickAt,
     at,
     ...(job.workedMs === undefined ? {} : { workedMs: job.workedMs }),
@@ -402,7 +406,8 @@ function applyWorker(record: TopUpRecord, at: number, job: WorkerJobView | null)
     next = sightingDropped(next, emptyReadAt - SIGHTING_DROPPED_AFTER_MS);
   }
   if (heldReadAt !== undefined && !readEmpty) next = undropped(next);
-  if (job.fundsSeenAt !== null) {
+  // A sighting from before the buyer took the deposit back is of money no longer there.
+  if (job.fundsSeenAt !== null && job.fundsSeenAt > (next.depositTakenBackAt ?? 0)) {
     next = moneySeen(undropped(next), job.fundsSeenAt, "finalized", "worker");
   }
   // The host's early word: every mint is in a block. Kept through a reorg or a further attempt;
@@ -461,6 +466,16 @@ function applyWorker(record: TopUpRecord, at: number, job: WorkerJobView | null)
         kind: "mint",
         step: rank >= 3 ? "mint" : "swap",
         message: FUNDING_HELD_REASON,
+        recoverable: true,
+      });
+    }
+    if (pausedOnPrice(next)) {
+      // The wait on the price stopped with the deposit still on the burner: recoverable, since a
+      // re-sent hand-off re-arms the job to go on waiting. The buyer reads the app's own words.
+      return failed(next, at, {
+        kind: "mint",
+        step: rank >= 3 ? "mint" : "swap",
+        message: FUNDING_PAUSED_REASON,
         recoverable: true,
       });
     }
@@ -710,6 +725,7 @@ function applyUser(record: TopUpRecord, observation: UserObservation): TopUpReco
       return {
         ...without(record, ["failure", "failureReason", "creditedAt", "claimAmount"]),
         status,
+        retries: (record.retries ?? 0) + 1,
       };
     }
     case "meld-submitted":
@@ -717,8 +733,11 @@ function applyUser(record: TopUpRecord, observation: UserObservation): TopUpReco
     case "deposit-skipped":
       return record.depositSkippedAt === undefined ? { ...record, depositSkippedAt: at } : record;
     case "deposit-accepted": {
-      // Only a request still on its deposit takes new terms; one that has moved on keeps its own.
-      if (record.status.kind !== "awaiting-deposit" || record.deposit === undefined) return record;
+      // Only a request still on its deposit, or one whose worker holds the deposit for the price,
+      // takes new terms; one that has moved on keeps its own.
+      const open =
+        record.status.kind === "awaiting-deposit" || priceWaitSinceOf(record) !== undefined;
+      if (!open || record.deposit === undefined) return record;
       const { terms } = observation;
       return without(
         {
@@ -733,6 +752,13 @@ function applyUser(record: TopUpRecord, observation: UserObservation): TopUpReco
         },
         ["depositMismatch"],
       );
+    }
+    case "deposit-taken-back": {
+      const { status } = record;
+      if (status.kind !== "failed" || !status.recoverable || record.failure?.step !== "swap") {
+        return record;
+      }
+      return { ...expired(record, at), depositTakenBackAt: at };
     }
     case "payment-requested": {
       // The purse is asked for the claim's fee: the attempt, its id and the fee's round are

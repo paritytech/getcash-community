@@ -13,6 +13,8 @@ export type FailureAction =
   | { readonly kind: "get-back"; readonly source: string; readonly from: GetBackFrom }
   | { readonly kind: "close" };
 
+export type GetBackAction = Extract<FailureAction, { kind: "get-back" }>;
+
 /** The failure details rows, each absent when the record has no value for it. */
 export interface FailureDetails {
   readonly provider?: string;
@@ -25,6 +27,8 @@ export interface FailureDetails {
 export interface PartFailure {
   readonly text: string;
   readonly action: FailureAction;
+  /** The other way on, quiet under the action. */
+  readonly fallback?: GetBackAction;
 }
 
 export interface TimelineFailure extends PartFailure {
@@ -34,6 +38,14 @@ export interface TimelineFailure extends PartFailure {
 export const START_OVER: FailureAction = { kind: "start-over" };
 export const TRY_AGAIN: FailureAction = { kind: "try-again" };
 export const CLOSE: FailureAction = { kind: "close" };
+
+/** The guide to what the buyer sent, on the top-up's own account: the token that arrived, when
+ *  it is not the one asked for. */
+export const depositBack = (record: TopUpRecord): GetBackAction => ({
+  kind: "get-back",
+  source: record.depositMismatch?.asset ?? record.asset,
+  from: "deposit-account",
+});
 
 /** The ending's own code, as core or the rail kept it. */
 export const failureCode = (record: TopUpRecord): string | undefined =>

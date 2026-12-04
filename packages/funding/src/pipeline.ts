@@ -81,7 +81,8 @@
 // the figure moved. A charge above what was kept leaves the account under min_balance, and the
 // withdrawal sweeps the rest of the fee asset into the holding. The transfer names the CASH and
 // leaves the rest there. The refund deposits it back with the unspent allowance, which keeps the
-// account alive.
+// account alive. The fee's margin is kept with it while the rest still covers the target
+// (`leftToConvert`), so a charge a little above the price is paid from the margin.
 //
 // A TRAP IS FOUND FROM STORAGE, NOT FROM EVENTS. The program names the burner as the claimer of
 // whatever it leaves in People's holding, so a deposit that fails there traps the CASH sent, less
@@ -273,6 +274,16 @@ export class FundingHeldError extends Error {
           : `funding held: the PSM refused the mint ${MAX_PSM_REFUSALS} times, last: ${reason}`,
     );
     this.name = "FundingHeldError";
+  }
+}
+
+/** Not terminal: the deposit passed the gate, but the pool's quote for what the fees leave of it
+ *  is under the target. Nothing was submitted, and a later tick converts once the price covers
+ *  the target. */
+export class FundingPriceError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "FundingPriceError";
   }
 }
 
@@ -473,8 +484,7 @@ export async function quoteStableForUnderlying(
 }
 
 /** The stable the burner must hold so `stableIn` reaches the first exchange: the min_balance that
- *  stays on the burner and one cushion over every fee, asked for and not held back, as
- *  `psmDepositNeeded` does. */
+ *  stays on the burner and one cushion over every fee, as `psmDepositNeeded` asks. */
 export function stableDepositNeeded(
   stableIn: bigint,
   fees: Pick<
@@ -620,6 +630,8 @@ export interface TickOnceInput {
   onTx?: (info: { call: "swap"; txHash: string; block?: number }) => void;
   /** Reports swallowed in-tick conditions such as the shallow-pool fallback. */
   onTransientError?: (error: unknown) => void;
+  /** Whether the conversion may still go out, asked before anything of the submit is recorded. */
+  maySubmit?: () => boolean;
   /** Runs right before the broadcast, once `state` holds what a wake mid-send needs. */
   onBeforeSubmit?: (call: "swap") => Promise<void> | void;
   /** The conversion's progress as its submit shows it. */
@@ -764,6 +776,9 @@ async function submitConversion<Options>(
   // A lost submit found unmoved earlier this tick landed since; the next tick settles it.
   if (state.nonceAtSubmit !== null && nonce !== state.nonceAtSubmit) {
     throw new Error(`${what} not sent: the nonce moved during the tick, an earlier submit landed`);
+  }
+  if (input.maySubmit?.() === false) {
+    throw new Error(`${what} not sent: the run was stopped during the tick`);
   }
   state.nonceAtSubmit = nonce;
   state.peopleAtXcm = balances.underlyingPeople;
@@ -1248,7 +1263,7 @@ export async function tickOnce(input: TickOnceInput, state: TickState): Promise<
   if (effective === "swap" && route.tier === "dotusd") {
     // The gate priced the program this very tick: a deposit past the bare target always did.
     if (dotUsdFees === null) throw new Error("dotUSD tier: the swap step has no fee estimate");
-    await sendDotUsdToPeople(input, state, balances, earmark, dotUsdFees);
+    await sendDotUsdToPeople(input, state, balances, buyNow, earmark, dotUsdFees);
     return { step: effective, balances, submitted: true };
   }
 
@@ -1271,7 +1286,7 @@ export async function tickOnce(input: TickOnceInput, state: TickState): Promise<
   if (effective === "swap" && route.tier === "psm") {
     // The gate priced the batch this very tick: a deposit past the floor always did.
     if (psmFees === null) throw new Error("psm tier: the swap step has no fee estimate");
-    await mintThroughPsm(input, state, route, balances, earmark, psmFees);
+    await mintThroughPsm(input, state, route, balances, buyNow, earmark, psmFees);
     return { step: effective, balances, submitted: true };
   }
 
@@ -1339,7 +1354,7 @@ export async function tickOnce(input: TickOnceInput, state: TickState): Promise<
     // a share of the quote where a surplus puts that higher, so the surplus converts at the
     // quoted price too.
     if (absorbable < buyNow) {
-      throw new Error(
+      throw new FundingPriceError(
         `pool quote ${absorbable} for the spend is below the target ${buyNow}; waiting for the price`,
       );
     }
@@ -1434,6 +1449,22 @@ function exchangeFloorFor(
   return { amount, spared: input.quoteFloorPct === undefined && amount > target ? missed : null };
 }
 
+/** What the conversion takes from a deposit that pays its own dispatch fee: all of it but
+ *  `heldBack` and the fee. The fee is priced at one block and charged at a later one, so its
+ *  margin stays out too while the rest still covers `needed`, what the target takes. A tighter
+ *  deposit gives up as much of the margin as the target takes, never the priced fee. */
+export function leftToConvert(
+  deposit: bigint,
+  dispatch: bigint,
+  heldBack: bigint,
+  needed: bigint,
+): bigint {
+  const afterFee = deposit - dispatch - heldBack;
+  const afterMargin = deposit - withFeeMargin(dispatch) - heldBack;
+  if (afterMargin >= needed) return afterMargin;
+  return afterFee < needed ? afterFee : needed;
+}
+
 const stablePoolOf = (input: TickOnceInput): Pool => {
   if (input.stablePool === undefined) {
     throw new Error("stable pool tier: the tick was given no stable pool keys");
@@ -1474,11 +1505,10 @@ async function swapThroughStablePool(
   };
   let fellBack = false;
   let floor: ExchangeFloor = { amount: buyNow, spared: null };
-  // Converts everything the fees leave, not just enough for the target: the dispatch fee, the
-  // min_balance and the fee allowance stay out, as on the PSM tier, and the cushion the deposit
-  // was asked with reaches the exchange.
+  // Converts everything the fees leave, not just enough for the target: the dispatch fee with its
+  // margin, the min_balance and the fee allowance stay out, as on the PSM tier.
   const carve = async (dispatch: bigint) => {
-    let spend = balances.depositAh - dispatch - fees.heldBackExternal;
+    let spend = leftToConvert(balances.depositAh, dispatch, fees.heldBackExternal, stableForTarget);
     if (spend <= 0n) {
       throw new Error(
         `deposit ${balances.depositAh} cannot cover the stable program's own fees ` +
@@ -1505,7 +1535,7 @@ async function swapThroughStablePool(
     // As on the native pool tier: a quote already under the target waits for the next tick
     // instead of submitting, and the second exchange's floor follows the quote above it.
     if (quotes.cashOut < buyNow) {
-      throw new Error(
+      throw new FundingPriceError(
         `pool quote ${quotes.cashOut} for the spend is below the target ${buyNow}; waiting for the price`,
       );
     }
@@ -1579,14 +1609,15 @@ async function sendDotUsdToPeople(
   input: TickOnceInput,
   state: TickState,
   balances: FundingBalances,
+  buyNow: bigint,
   remoteFeesCash: bigint,
   fees: StableLegFees,
 ): Promise<void> {
   const { api, address } = input;
-  // The dispatch fee, the min_balance and the fee allowance stay out, as on the stable tiers, and
-  // the cushion the deposit was asked with goes along to People.
+  // The dispatch fee with its margin, the min_balance and the fee allowance stay out, as on the
+  // stable tiers.
   const carve = (dispatch: bigint) => {
-    const send = balances.depositAh - dispatch - fees.heldBackExternal;
+    const send = leftToConvert(balances.depositAh, dispatch, fees.heldBackExternal, buyNow);
     if (send <= 0n) {
       throw new Error(
         `deposit ${balances.depositAh} cannot cover the dotUSD program's own fees ` +
@@ -1656,10 +1687,10 @@ async function sendDotUsdToPeople(
  *  refund into. Without the held-back part the mint reaps the account and the program fails at its
  *  first instruction; without the dispatch fee the mint finds the balance short.
  *
- *  The cushion covers every fee at once and is taken here, once. It is asked for but not held
- *  back, so it sits in the mint: a deposit made at this figure still mints the full `buyNow` when
- *  the pool has moved against the dispatch fee by up to the cushion, and mints the surplus as
- *  extra CASH when it has not. */
+ *  The cushion covers every fee at once and is taken here, once. It stays out of the mint with
+ *  the fees it covers while the mint still pays out `buyNow` (`leftToConvert`), so a deposit made
+ *  at this figure still mints the full `buyNow` when the pool has moved against the dispatch fee
+ *  by up to the cushion. */
 export function psmDepositNeeded(
   buyNow: bigint,
   route: PsmRoute,
@@ -1683,6 +1714,7 @@ async function mintThroughPsm(
   state: TickState,
   route: PsmRoute,
   balances: FundingBalances,
+  buyNow: bigint,
   remoteFeesCash: bigint,
   fees: PsmBatchFees,
 ): Promise<void> {
@@ -1700,10 +1732,16 @@ async function mintThroughPsm(
       throw new FundingHeldError(describeDispatchError(dispatchError));
     }
   };
-  // Mint everything the dispatch fee and the held-back external leave, not just enough for the
-  // target; the gate already saw that this pays out the target.
+  const mintForTarget = sizePsmMint(buyNow, route).externalIn;
+  // Mint everything the dispatch fee with its margin and the held-back external leave, not just
+  // enough for the target; the gate already saw that this pays out the target.
   const carve = (dispatch: bigint) => {
-    const externalIn = balances.depositAh - dispatch - fees.heldBackExternal;
+    const externalIn = leftToConvert(
+      balances.depositAh,
+      dispatch,
+      fees.heldBackExternal,
+      mintForTarget,
+    );
     return buildPsmBatch(api, {
       route,
       externalIn,

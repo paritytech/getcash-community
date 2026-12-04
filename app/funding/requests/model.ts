@@ -81,6 +81,9 @@ export const DEPOSIT_EXPIRED_REASON = "Channel expired";
  *  the request's own address and a retry re-runs the mint. */
 export const FUNDING_HELD_REASON =
   "CASH can't be minted right now. Your funds are safe at this request's deposit address; try again later.";
+/** A direct deposit's wait on the pool's price stopped, by the buyer or with the deposit window: the
+ *  deposit stays on the request's own address and a retry goes on waiting. */
+export const FUNDING_PAUSED_REASON = "This top-up is paused.";
 /** Window for the purse's payment to reach a withdrawal's key before the request expires. */
 export const PAYMENT_WINDOW_MS = 1_800_000;
 /** How long a fiat sale waits for its purse to be asked, through the seller's KYC and after the
@@ -170,9 +173,9 @@ export interface DepositMismatchState {
   at: number;
 }
 
-/** What a request becomes when the buyer continues with a mismatched deposit: the CASH that
- *  arrived converts to, the token and amount that arrived as its new deposit, and the route and
- *  hand-off that convert it. */
+/** What a request becomes when the buyer continues with the deposit on its account, a
+ *  mismatched one or one the price no longer covers: the CASH it converts to, the token and
+ *  amount on the account as its new deposit, and the route and hand-off that convert it. */
 export interface AcceptedDepositTerms {
   amountHuman: string;
   asset: string;
@@ -326,6 +329,9 @@ export interface WorkerJobView {
   /** The PSM's refusals of the mint so far, when there were any; the third holds the job. */
   psmRefusals?: number;
   depositSeen?: DepositInBlock;
+  /** Since when the worker has found money on the deposit's account short of the pool's price,
+   *  while it waits on it. */
+  priceWaitSince?: number;
   /** When the conversion first passed its dry run, and its transaction once converted. */
   conversion?: { preparedAt: number; converted?: ConvertedTx };
   /** The trap the program left on People and the claim's progress, once the worker found one. */
@@ -425,6 +431,9 @@ export interface TopUpRecord {
    *  never reports gone: it left, as the worker's `depositLeftAt` says of one it counted. Cleared
    *  once money is read on the account again. */
   depositDroppedAt?: number;
+  /** Direct deposits only: when a retry read the account empty in every direct token with nothing
+   *  sent on. A sighting the worker's job kept from before is not money on the account. */
+  depositTakenBackAt?: number;
   conversionPreparedAt?: number;
   converted?: ConvertedTx;
   claimRegisteredAt?: number;
@@ -436,6 +445,8 @@ export interface TopUpRecord {
   status: RequestStatus;
   rail: RailState;
   failure?: RequestFailure;
+  /** How many times the buyer tried again after a failure. */
+  retries?: number;
   witnesses: {
     core?: { phase: PaymentPhase; at: number };
     /** The host's word on the recovery fee's payment. */
@@ -453,6 +464,8 @@ export interface TopUpRecord {
           fundsSeenAt: number | null;
           /** When the deposit left the best chain, while the latest read has it away. */
           depositLeftAt?: number;
+          /** The job's `priceWaitSince`, while the latest read has it waiting on the price. */
+          priceWaitSince?: number;
           lastTickAt: number | null;
           /** The job's `workedMs` and its claim's, as the latest read gave them. */
           workedMs?: number;
@@ -880,6 +893,9 @@ export type Observation =
   /** The buyer took the mismatch sheet's offer: the request now asks for what arrived and pays
    *  out what that converts to. */
   | { source: "user"; at: number; event: "deposit-accepted"; terms: AcceptedDepositTerms }
+  /** A retry found the account of a direct deposit that failed in its conversion empty, with
+   *  nothing sent on: the buyer moved the deposit out, and the top-up ends as expired. */
+  | { source: "user"; at: number; event: "deposit-taken-back" }
   // Withdrawal observations. The worker's withdrawal job, the key's CASH on People, the host's
   // word on the payment, and the surface's own prompt, stamped with its id before it goes out.
   | { source: "worker"; at: number; withdrawJob: WithdrawJobView | null }
@@ -1095,6 +1111,47 @@ export function depositLeftAtOf(
   const worker = record.witnesses.worker;
   if (worker?.known !== true) return undefined;
   return worker.depositLeftAt ?? record.depositDroppedAt;
+}
+
+/** The worker's stamp of when it first held the deposit for the pool's price, which a job that
+ *  failed on that wait keeps. The worker stamps any money on the account, a direct deposit short
+ *  of the amount asked included, so its word counts only once the record took the deposit: not
+ *  while the deposit is awaited, nor on a record that ended there. */
+export function priceWaitStampOf(
+  record: Pick<TopUpRecord, "status" | "failure" | "witnesses">,
+): number | undefined {
+  const worker = record.witnesses.worker;
+  if (worker?.known !== true || topUpRankOf(record) === 0) return undefined;
+  return worker.priceWaitSince;
+}
+
+/** Since when the worker has held the deposit for the pool's price, while it does: a top-up that
+ *  failed waits no longer, whatever its job kept. */
+export const priceWaitSinceOf = (
+  record: Pick<TopUpRecord, "status" | "failure" | "witnesses">,
+): number | undefined => (record.status.kind === "failed" ? undefined : priceWaitStampOf(record));
+
+/** A direct deposit whose wait on the pool's price the worker stopped with the deposit still on
+ *  its account: the buyer asked for it back, or the deposit window ended the wait. */
+export function pausedOnPrice(
+  record: Pick<TopUpRecord, "ref" | "status" | "failure" | "witnesses">,
+): boolean {
+  const worker = record.witnesses.worker;
+  return (
+    isDirectDeposit(record) &&
+    worker?.known === true &&
+    (worker.failure === "expired" || worker.failure === "cancelled") &&
+    priceWaitStampOf(record) !== undefined
+  );
+}
+
+/** What the app last read on the top-up's own account, in base units of the token its route
+ *  converts: at the best block, where the worker converts, else at the finalized one. Absent
+ *  until the app has read the account. */
+export function depositHeldOf(record: Pick<TopUpRecord, "witnesses">): bigint | undefined {
+  const { best, finalized } = record.witnesses.chain ?? {};
+  const read = best ?? finalized;
+  return read === undefined ? undefined : BigInt(read.burnerNative);
 }
 
 /** The deposit reached the account and left the best chain, and the worker has not seen it back:

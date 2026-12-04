@@ -8,6 +8,7 @@ import {
   DEPOSIT_EXPIRED_REASON,
   depositGone,
   FUNDING_HELD_REASON,
+  FUNDING_PAUSED_REASON,
   paymentWatchUntil,
   PROVISIONAL_REVERT_MS,
   type DepositSeenVia,
@@ -538,6 +539,17 @@ describe("request reducer: top-up transitions", () => {
     expect(retried.failureReason).toBeUndefined();
   });
 
+  it("counts the user's retries", () => {
+    const held = (time: number) =>
+      worker(time, job({ phase: "failed", failure: "held", fundsSeenAt: at(1), lastTickAt: time }));
+    const retry = (time: number): Observation => ({ source: "user", at: time, event: "retry" });
+    const failed = reduce(converting(), held(at(5)));
+    expect(failed.retries).toBeUndefined();
+    const once = reduce(failed, retry(at(6)));
+    expect(once.retries).toBe(1);
+    expect(reduce(reduce(once, held(at(7))), retry(at(8))).retries).toBe(2);
+  });
+
   it("worker expired at rank 1 → ignored", () => {
     const seen = reduce(awaiting(), chain(at(1), FUNDS, "finalized"));
     expect(seen.status.kind).toBe("deposit-seen");
@@ -553,6 +565,59 @@ describe("request reducer: top-up transitions", () => {
       phase: "failed",
       failure: "expired",
     });
+  });
+
+  it.each(["expired", "cancelled"])(
+    "worker %s on a wait on the price → failed(recoverable) in the app's words, a direct deposit only",
+    (failure) => {
+      const stopped = worker(
+        at(3),
+        job({
+          phase: "failed",
+          failure,
+          lastError: "cancelled by the surface",
+          priceWaitSince: at(2),
+          lastTickAt: at(3),
+        }),
+      );
+      const paused = reduce(reduce(awaiting(), chain(at(1), FUNDS, "finalized")), stopped);
+      expect(paused.status).toEqual({ kind: "failed", at: at(3), recoverable: true });
+      expect(paused.failure).toEqual({
+        kind: "mint",
+        step: "swap",
+        message: FUNDING_PAUSED_REASON,
+        recoverable: true,
+      });
+      expect(paused.failureReason).toBe(FUNDING_PAUSED_REASON);
+
+      const retried = reduce(paused, { source: "user", at: at(4), event: "retry" });
+      expect(retried.status).toEqual({ kind: "converting", at: at(4), step: "swap" });
+
+      const paid = reduce(card(), chain(at(1), FUNDS, "finalized"));
+      const ignored = reduce(paid, stopped);
+      expect(ignored.status).toEqual(paid.status);
+      expect(ignored.failure).toBeUndefined();
+    },
+  );
+
+  it("deposit taken back → expired, a failed conversion only; the job's old sighting does not undo it", () => {
+    const takenBack: Observation = { source: "user", at: at(4), event: "deposit-taken-back" };
+    const held = job({ phase: "failed", failure: "held", fundsSeenAt: at(1), lastTickAt: at(3) });
+    const ended = reduce(reduce(converting(), worker(at(3), held)), takenBack);
+    expect(ended.status).toEqual({ kind: "expired", at: at(4) });
+    expect(ended.failureReason).toBe(DEPOSIT_EXPIRED_REASON);
+    expect(reduce(ended, worker(at(5), held)).status).toEqual(ended.status);
+
+    // A deposit the job sees after that is money again.
+    const seenAgain = job({ phase: "swap", fundsSeenAt: at(6), lastTickAt: at(7) });
+    expect(reduce(ended, worker(at(7), seenAgain)).status.kind).toBe("converting");
+
+    const live = converting();
+    expect(reduce(live, takenBack)).toBe(live);
+    const unclaimed = job({ phase: "failed", failure: "claim", done: true, fundsSeenAt: at(1) });
+    const atTheClaim = reduce(live, worker(at(3), unclaimed));
+    expect(atTheClaim.failure?.step).toBe("mint");
+    expect(reduce(atTheClaim, takenBack)).toBe(atTheClaim);
   });
 
   it("worker claim failure → failed(recoverable) at the mint step; user retry → claiming", () => {

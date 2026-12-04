@@ -253,6 +253,29 @@ describe("a Polkadot deposit", () => {
     expect(reduce(accepted, reading(8_000_000n, 30, null)).status.kind).toBe("deposit-seen");
   });
 
+  it("takes the accepted terms while its worker holds the deposit for the price, and not after", () => {
+    const seen = reduce(record("dot-assethub", { asset: "DOT" }), reading(ASKED, 10, null));
+    const job = { phase: "swap", done: false, fundsSeenAt: 15, lastTickAt: 20, claim: null };
+    const terms: AcceptedDepositTerms = {
+      amountHuman: "9.3",
+      asset: "DOT",
+      deposit: { amount: ASKED.toString(), formatted: "10.093533", assetSymbol: "DOT" },
+      conversion: { tier: "pool" },
+      handoff: { settleAmount: "9300000", tier: "pool" } as AcceptedDepositTerms["handoff"],
+    };
+    const accept: Observation = { source: "user", at: 30, event: "deposit-accepted", terms };
+
+    const waiting = reduce(seen, { source: "worker", at: 20, job: { ...job, priceWaitSince: 16 } });
+    expect(reduce(waiting, accept)).toMatchObject({
+      amountHuman: "9.3",
+      handoff: { settleAmount: "9300000" },
+      status: waiting.status,
+    });
+
+    const converting = reduce(seen, { source: "worker", at: 20, job });
+    expect(reduce(converting, accept)).toBe(converting);
+  });
+
   it("gives a Meld pick none of this: any balance is its deposit", () => {
     const card = reduce(record("meld-card", { asset: "DOT", chain: "Polkadot" }), reading(1n, 10));
     expect(card.status.kind).toBe("deposit-seen");

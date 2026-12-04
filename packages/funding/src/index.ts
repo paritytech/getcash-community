@@ -7,6 +7,7 @@ export {
   DIRECT_SLIPPAGE_PCT,
   DIRECT_STABLE_SLIPPAGE_PCT,
   FundingHeldError,
+  FundingPriceError,
   FundingShortfallError,
   FundingTrappedError,
   MAX_PROGRAM_REJECTIONS,
