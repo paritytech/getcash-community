@@ -13,11 +13,11 @@ import { useScreen } from "../../../composables/useScreen";
 import { useStateDirector } from "../../../composables/useStateDirector";
 import { useVisibilityReconcile } from "../../../composables/useVisibilityReconcile";
 import { fundingSelectorConfig } from "../../../funding/config";
-import { providerName } from "../../../funding/headless-checkout";
 import { isDemoBuild } from "../../../utils/demo";
 import { isMoneyAmount } from "../../../utils/money";
 import type { FundingPackageEmits } from "../../../funding/handoff";
 import type { FundingSelection } from "../../../funding/selection";
+import { asName } from "../../../funding/top-up-projection";
 import { useFlowStore } from "../../../stores/flow";
 import { useRequestsStore } from "../../../stores/requests";
 import { useSessionStore } from "../../../stores/session";
@@ -271,7 +271,7 @@ onUnmounted(() => {
       v-else-if="checkout !== null && checkoutScreen !== null"
       :checkout="checkout"
       :method="route"
-      :provider="providerName(session.quoted?.provider ?? '')"
+      :provider="asName(session.quoted?.provider ?? '')"
       :receive="session.amountHuman"
       :charge="session.quoted?.send ?? ''"
       @leave="emit('back')"

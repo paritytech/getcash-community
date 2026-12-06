@@ -640,6 +640,21 @@ describe("createMeldClient error mapping", () => {
     expect(result.status).toBe("failed");
     expect(result.providerStatus).toBe("REFUNDED");
   });
+
+  it("reads how a headless order is paid, and drops bank details that are not text", async () => {
+    const funding = { status: "session_opened", surface: "bank" };
+    const read = async (paymentInstructions: unknown) => {
+      const { impl } = stubFetch(200, { funding: { ...funding, paymentInstructions } });
+      const client = createMeldClient({ baseUrl: "https://adapter.test", fetchImpl: impl });
+      return client.getStatus("funding-1");
+    };
+
+    expect(await read({ iban: "DE00" })).toMatchObject({
+      surface: "bank",
+      paymentInstructions: { iban: "DE00" },
+    });
+    expect(await read({ iban: 7 })).not.toHaveProperty("paymentInstructions");
+  });
 });
 
 describe("createMeldClient cancel", () => {

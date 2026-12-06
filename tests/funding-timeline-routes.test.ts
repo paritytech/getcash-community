@@ -1159,7 +1159,57 @@ describe("top-up timeline, failures", () => {
     ],
   ];
 
-  it.each([...cardRows, ...bankRows, ...directRows])(
+  /** A headless order: paid in this app. `reference` is a bank transfer's own. */
+  const headless = (topUp: TopUpRecord, reference?: string): TopUpRecord => ({
+    ...topUp,
+    headless: {
+      option: {
+        provider: "TRANSAK",
+        country: "DE",
+        fiat: "EUR",
+        sourceAmount: "50",
+        destinationCurrencyCode: "DOT",
+        paymentMethodType: "SEPA",
+      },
+      ...(reference === undefined ? {} : { reference }),
+    },
+  });
+  const CHECK =
+    "Transak didn't complete your top-up. If money left your account, check with Transak and give the reference below.";
+  const TRANSFER = { provider: PROVIDER, reference: "REF-1" };
+
+  const headlessRows: Row[] = [
+    [
+      "a refunded headless card payment",
+      failed(headless(card()), { code: "refunded" }),
+      CHECK,
+      CLOSE,
+      { ...CARD_STARTED, reason: "REFUNDED" },
+    ],
+    [
+      "a failed headless card payment",
+      failed(headless(card()), { code: "failed" }),
+      "The payment didn't go through. No money was taken.",
+      START_OVER,
+      CARD_STARTED,
+    ],
+    ...(["failed", "refunded"] as const).map((code): Row => [
+      `a headless transfer ended ${code}`,
+      failed(headless(bank(), "REF-1"), { code }),
+      CHECK,
+      CLOSE,
+      { ...TRANSFER, reason: code === "failed" ? undefined : "REFUNDED" },
+    ]),
+    [
+      "a headless bank order nobody paid",
+      failed(headless(unpaid(bank()), "REF-1"), { kind: "expired", code: "expired" }),
+      "We haven't received your bank transfer. If it arrives later, Transak returns it to your bank account.",
+      CLOSE,
+      TRANSFER,
+    ],
+  ];
+
+  it.each([...cardRows, ...bankRows, ...directRows, ...headlessRows])(
     "words %s",
     (_, topUp, text, action, details) => {
       expect(failureOf(topUp)).toEqual({ text, action, details });

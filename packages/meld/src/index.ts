@@ -47,8 +47,12 @@ export {
 export {
   optionOf,
   orderKeyOf,
+  orderRecordOf,
   requestHeadlessDeposit,
+  resumeHeadlessOrder,
+  type HeadlessOrderRecord,
   type HeadlessOrders,
+  type HeadlessResume,
 } from "./headless/deposit";
 export { documentLabel, identityFields, readProfile } from "./headless/forms";
 export { BANK_REFERENCE, bankLines, chargeOf, type BankLine } from "./headless/payment";

@@ -47,6 +47,7 @@ import {
   isWithdrawSourceId,
   isWithdrawal,
   burnerAddressOf,
+  burnerWatched,
   paymentOutOfRound,
   pausedOnPrice,
   paymentTaken,
@@ -2837,7 +2838,7 @@ export const useRequestsStore = defineStore("requests", () => {
 
   /** Reconcile step 4, hosted only: the chain is asked about every burner nothing else is
    *  watching, each read bounded, a failed read changing nothing. (a) A cancelled or expired
-   *  request: funds resurrect it; a cancelled one confirmed empty past its window and grace is
+   *  request, or one the rail ended unpaid: funds resurrect it; a cancelled one confirmed empty past its window and grace is
    *  removed (today's reap rule). (b) A waiting request whose worker is unknown, stale or not
    *  running. (c) The gap sweep: under every source this app can run, every trade number from one
    *  to the source's counter with neither a record nor a job is read once, in the asset of the
@@ -2884,9 +2885,7 @@ export const useRequestsStore = defineStore("requests", () => {
     }
 
     if (onReturn) {
-      const tombstoned = topUpRecords.filter(
-        (record) => record.status.kind === "cancelled" || record.status.kind === "expired",
-      );
+      const tombstoned = topUpRecords.filter((record) => burnerWatched(record, now));
       await inParallel(tombstoned, CHAIN_READ_PARALLELISM, async (record) => {
         const { ref } = record;
         const read = await probe(ref);

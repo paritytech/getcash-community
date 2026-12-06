@@ -18,6 +18,7 @@ import {
   type RecoveryToken,
   type Stable,
 } from "@getsome/funding";
+import type { HeadlessOrderRecord } from "@getsome/meld";
 import type { WithdrawStep } from "@getsome/withdraw";
 import type { RequestRef } from "../../utils/request-index";
 import { CRYPTO_SOURCE_ID, isDirectSourceId, isMeldSourceId, meldMethodFor } from "../source-ids";
@@ -386,6 +387,8 @@ export interface TopUpRecord {
   /** Meld fiat requests only: the provider that took the payment (Transak, Koywe, ...). The
    *  concluded journey names it, and a refund is theirs to trace. */
   meldServiceProvider?: string;
+  /** A headless order only. Its absence means the request is paid in the provider's widget. */
+  headless?: HeadlessOrderRecord;
   meldSubmittedAt?: number;
   /** Demo only: when Skip was pressed, so a re-open never offers Skip again for this request. */
   depositSkippedAt?: number;
@@ -1085,6 +1088,17 @@ export const saleBeforePurse = (
 export const paymentWatchUntil = (record: Pick<TopUpRecord, "startedAt" | "deadline">): number =>
   Math.max(record.startedAt + PAYMENT_WATCH_MS, record.deadline.depositExpiresAt ?? 0) +
   TOMBSTONE_GRACE_MS;
+
+/**
+ * An ended top-up whose burner only the app reads: cancelled, expired, or ended unpaid by the
+ * rail. The rail's word ends its own watch, so a payment that lands later is seen only here.
+ */
+export const burnerWatched = (record: TopUpRecord, now: number): boolean =>
+  record.status.kind === "cancelled" ||
+  record.status.kind === "expired" ||
+  (record.status.kind === "failed" &&
+    record.rail.failure?.kind === "expired" &&
+    now <= paymentWatchUntil(record));
 
 /**
  * The rail has the money: it reports the deposit at or past `received`.

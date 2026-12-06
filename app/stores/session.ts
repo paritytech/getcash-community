@@ -49,8 +49,10 @@ import {
   isAdapterOutage,
   MeldAmountOutOfRangeError,
   optionOf,
+  orderRecordOf,
   pickBestQuote,
   refusalOf,
+  resumeHeadlessOrder,
   shareStatusReads,
   type HeadlessOption,
   type HeadlessOrder,
@@ -789,6 +791,7 @@ export const useSessionStore = defineStore("session", () => {
       placeOrder: (request) => headlessClient().placeOrder(request),
       onOrder(order, option) {
         meldOrder.value = order;
+        meldOption.value = option;
         meldFundingRequestId = order.fundingRequestId;
         meldServiceProvider = option.provider;
       },
@@ -1552,6 +1555,9 @@ export const useSessionStore = defineStore("session", () => {
           ? { meldCountry: meldRegionCountry }
           : {}),
         ...(meldServiceProvider ? { meldServiceProvider } : {}),
+        ...(meldOrder.value !== null && meldOption.value !== null
+          ? { headless: orderRecordOf(meldOrder.value, meldOption.value) }
+          : {}),
         ...(depositExpiresAt > 0 ? { depositExpiresAt } : {}),
         route: routeOf(effectiveSourceId(ref)),
         ...(deposit
@@ -1876,6 +1882,7 @@ export const useSessionStore = defineStore("session", () => {
           meldStatusClient = client;
           meldFundingRequestId = record.meldFundingRequestId;
           meldServiceProvider = record.meldServiceProvider ?? null;
+          meldOption.value = record.headless?.option ?? null;
           // Recover the pay URL from the adapter; the rail keeps pay URLs only in memory. The
           // adapter serves one only while the request is still payable, so a row past its page
           // comes back without one — which the screen may only call lapsed once this settles.
@@ -2394,6 +2401,24 @@ export const useSessionStore = defineStore("session", () => {
     await live.value?.advanceTrade();
   }
 
+  /** The order of the re-opened headless request, to pay it now. Null: it is only tracked. */
+  async function resumeMeldOrder(): Promise<HeadlessOrder | null> {
+    const walletAddress = requests.foregroundRecord?.depositAddress;
+    const option = meldOption.value;
+    const status = meldStatusClient;
+    const fundingRequestId = meldFundingRequestId;
+    if (!status || !fundingRequestId || option === null || !walletAddress) return null;
+    const order = await resumeHeadlessOrder(
+      {
+        getStatus: (id) => status.getStatus(id),
+        placeOrder: (request) => headlessClient().placeOrder(request),
+      },
+      { fundingRequestId, option, walletAddress },
+    );
+    meldOrder.value = order;
+    return order;
+  }
+
   /** Starts the store's poll of the Meld payment's status for the request on screen. Idempotent;
    *  a no-op until the request has a ref, a client and a funding-request id. */
   function pollMeldStatus(): void {
@@ -2614,6 +2639,7 @@ export const useSessionStore = defineStore("session", () => {
     meldOrder,
     excludeMeldProvider,
     skipMeldBurner,
+    resumeMeldOrder,
     loading,
     resuming,
     faucetState,

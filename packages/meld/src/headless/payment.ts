@@ -23,6 +23,14 @@ export interface BankLine {
 /** The key that holds the transfer's reference. */
 export const BANK_REFERENCE = "reference";
 
+/** Bank details as the adapter gives them: one or more text lines. */
+export function bankDetailsOf(raw: unknown): Readonly<Record<string, string>> | undefined {
+  if (typeof raw !== "object" || raw === null || Array.isArray(raw)) return undefined;
+  const lines = Object.values(raw);
+  if (lines.length === 0 || lines.some((line) => typeof line !== "string")) return undefined;
+  return raw as Record<string, string>;
+}
+
 /** Known lines, in the sequence a transfer form asks for them. */
 const LABELS: Readonly<Record<string, string>> = {
   accountHolderName: "Account holder",

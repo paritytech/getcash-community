@@ -2,6 +2,7 @@
 // answer that does not fit is an error: nothing here guesses a missing part.
 
 import { httpsUrl } from "../client";
+import { bankDetailsOf } from "./payment";
 
 /** One quote option, with the values the quote was asked with. */
 export interface HeadlessOption {
@@ -131,17 +132,10 @@ export function readOrder(data: Json): HeadlessOrder {
   if (data.surface === "card" && isObject(data.checkout)) {
     return { fundingRequestId, surface: "card", checkout: data.checkout };
   }
-  if (data.surface === "bank" && isObject(data.instructions)) {
-    const lines = Object.entries(data.instructions);
-    if (lines.length === 0 || lines.some(([, line]) => typeof line !== "string")) {
-      malformed("bank details");
-    }
-    return {
-      fundingRequestId,
-      surface: "bank",
-      instructions: data.instructions as Record<string, string>,
-      ...optionalTime(data.expiresAt),
-    };
+  if (data.surface === "bank") {
+    const instructions = bankDetailsOf(data.instructions);
+    if (instructions === undefined) malformed("bank details");
+    return { fundingRequestId, surface: "bank", instructions, ...optionalTime(data.expiresAt) };
   }
   return malformed("order");
 }

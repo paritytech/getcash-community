@@ -99,9 +99,17 @@ function meldFailureDetails(record: TopUpRecord): FailureDetails {
   return {
     provider: meldProviderName(record),
     reason: code === undefined ? undefined : PROVIDER_STATUSES[code],
-    reference: record.meldFundingRequestId,
+    // A bank transfer's own reference is the one its provider traces a transfer by.
+    reference: record.headless?.reference ?? record.meldFundingRequestId,
   };
 }
+
+/** A headless order whose money the provider says it returns. This app cannot see a refund, so
+ *  the text sends the buyer to the provider, and the details give the reference. */
+const checkWithProvider = ({ provider }: EndingWords): PartFailure => ({
+  text: `${provider} didn't complete your top-up. If money left your account, check with ${provider} and give the reference below.`,
+  action: CLOSE,
+});
 
 /** What one Meld payment method sets: phases 1 and 2, and the texts of its failures. */
 interface MeldMethod {
@@ -115,6 +123,8 @@ interface MeldMethod {
   /** Phase 2's text on Meld `ERROR`. */
   readonly retryingText: string;
   readonly failures: Readonly<Record<MeldEnding, (words: EndingWords) => PartFailure>>;
+  /** The endings whose text says the money comes back. */
+  readonly refunds: readonly MeldEnding[];
 }
 
 function meldRoute(method: MeldMethod): TimelineRoute {
@@ -141,10 +151,14 @@ function meldRoute(method: MeldMethod): TimelineRoute {
           : normal("Your money is on its way"),
       };
     },
-    failure: (record) =>
-      record.failure?.kind === "deposit-lost"
-        ? depositLost(meldProviderName(record))
-        : method.failures[meldEnding(record)](endingWords(record)),
+    failure(record) {
+      if (record.failure?.kind === "deposit-lost") return depositLost(meldProviderName(record));
+      const ending = meldEnding(record);
+      const words = endingWords(record);
+      return record.headless !== undefined && method.refunds.includes(ending)
+        ? checkWithProvider(words)
+        : method.failures[ending](words);
+    },
     failureDetails: meldFailureDetails,
   };
 }
@@ -179,6 +193,7 @@ export const meldCardRoute = meldRoute({
       action: START_OVER,
     }),
   },
+  refunds: ["refunded"],
 });
 
 const notAccepted = (provider: string): PartFailure => ({
@@ -215,4 +230,5 @@ export const meldBankRoute = meldRoute({
       action: START_OVER,
     }),
   },
+  refunds: ["declined", "failed", "refunded"],
 });

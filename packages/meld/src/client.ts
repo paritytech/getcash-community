@@ -4,6 +4,7 @@
 
 import { parseMeldAssets, type MeldAsset } from "@getsome/core";
 import { feesOf, type QuoteFees } from "./fees";
+import { bankDetailsOf } from "./headless/payment";
 import { AdapterRefusal, createAdapterHttp } from "./http";
 
 export {
@@ -131,6 +132,9 @@ export interface MeldDepositDisclosure {
   readonly observedAt: number;
 }
 
+const SURFACES = ["widget", "card", "bank"] as const;
+export type MeldSurface = (typeof SURFACES)[number];
+
 export interface MeldStatusResult {
   /**
    * The adapter's lifecycle state: `created`, `session_opened`, `transaction_seen`, `settled`,
@@ -154,6 +158,10 @@ export interface MeldStatusResult {
   readonly cryptoAmount?: string;
   /** Sell only: the provider's deposit terms, on the polls the adapter discloses them. */
   readonly deposit?: MeldDepositDisclosure;
+  /** How the request is paid. `card` and `bank` are headless orders. */
+  readonly surface?: MeldSurface;
+  /** A bank order's details, only while its transfer can still be sent. */
+  readonly paymentInstructions?: Readonly<Record<string, string>>;
   /** Sell only: when the provider named another address, or restated the amount or asset, after
    *  the deposit it disclosed, which the adapter then stops disclosing. Before the key pays, the
    *  sale cannot be paid as agreed; after, it is no longer the sale the key paid. */
@@ -345,6 +353,8 @@ export function createMeldClient(config: MeldEndpointConfig): MeldClientLike & M
     );
     const funding = (data.funding as Record<string, unknown> | undefined) ?? {};
     const deposit = depositOf(funding.deposit);
+    const surface = SURFACES.find((known) => known === funding.surface);
+    const paymentInstructions = bankDetailsOf(funding.paymentInstructions);
     const serviceProviderWidgetUrl = httpsUrl(funding.serviceProviderWidgetUrl);
     const widgetUrl = httpsUrl(funding.widgetUrl);
     return {
@@ -366,6 +376,8 @@ export function createMeldClient(config: MeldEndpointConfig): MeldClientLike & M
       ...(typeof funding.depositConflictAt === "number"
         ? { depositConflictAt: funding.depositConflictAt }
         : {}),
+      ...(surface === undefined ? {} : { surface }),
+      ...(paymentInstructions === undefined ? {} : { paymentInstructions }),
     };
   }
 

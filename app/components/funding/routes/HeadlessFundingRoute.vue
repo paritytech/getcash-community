@@ -68,7 +68,7 @@ function close() {
     <HeadlessKycScreen
       v-else-if="screen.name === 'kyc' && kycUrl !== null"
       :url="kycUrl"
-      @done="checkout.kycDone"
+      @done="checkout.dispatch({ type: 'submitted' })"
     />
     <HeadlessBlockedScreen
       v-else-if="screen.name === 'blocked'"
@@ -90,7 +90,7 @@ function close() {
       :checkout="order.checkout"
       :environment="meldEnvironment()"
       :ready="screen.ready"
-      @event="checkout.card"
+      @event="checkout.dispatch"
     />
     <HeadlessBankScreen
       v-else-if="screen.name === 'bank' && order?.surface === 'bank'"
@@ -98,7 +98,7 @@ function close() {
       :charge="charge"
       :fiat="option?.fiat ?? ''"
       :expires-at="order.expiresAt"
-      @paid="checkout.bankPaid"
+      @paid="checkout.dispatch({ type: 'bank-paid' })"
       @leave="close"
     />
     <HeadlessWaitScreen v-else-if="wait" :title="wait.title" :body="wait.body" />

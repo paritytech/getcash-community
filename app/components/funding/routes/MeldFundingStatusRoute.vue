@@ -7,7 +7,11 @@
 // paid in the buyer's own banking app, from details the provider's page only displays — nothing
 // can observe it, so the transfer's own screen keeps its details up until the provider reports the
 // payment moving.
+//
+// A headless order is paid in this app, so its checkout opens the card form or the bank details
+// again. A request that can no longer be paid here is only tracked.
 import { computed, onMounted, onUnmounted, ref } from "vue";
+import { useHeadlessCheckout } from "../../../composables/useHeadlessCheckout";
 import { useJourneyQuote } from "../../../composables/useJourneyQuote";
 import { useMeldHandoff } from "../../../composables/useMeldHandoff";
 import { useVisibilityReconcile } from "../../../composables/useVisibilityReconcile";
@@ -15,11 +19,13 @@ import { isDemoBuild } from "../../../utils/demo";
 import { fundingSelectorConfig } from "../../../funding/config";
 import type { FundingPackageEmits } from "../../../funding/handoff";
 import { meldRequestRef } from "../../../funding/meld-top-ups";
+import { asName } from "../../../funding/top-up-projection";
 import type { FundingTopUp } from "../../../funding/top-ups";
 import { useFlowStore } from "../../../stores/flow";
 import { useRequestsStore } from "../../../stores/requests";
 import { useSessionStore } from "../../../stores/session";
 import CancelTopUpScreen from "../../screens/CancelTopUpScreen.vue";
+import HeadlessFundingRoute from "./HeadlessFundingRoute.vue";
 import MeldBankTransferScreen from "./MeldBankTransferScreen.vue";
 import MeldFeeDetailsScreen from "./MeldFeeDetailsScreen.vue";
 import MeldPaySheet from "./MeldPaySheet.vue";
@@ -36,13 +42,16 @@ const requests = useRequestsStore();
 const flow = useFlowStore();
 const opening = ref(true);
 const unavailable = ref(false);
+const headless = computed(() => requests.foregroundRecord?.headless !== undefined);
 const waiting = computed(
-  () => opening.value && requests.foregroundRecord === null && !unavailable.value,
+  () =>
+    opening.value && !unavailable.value && (requests.foregroundRecord === null || headless.value),
 );
 let active = true;
 
 useVisibilityReconcile();
 const { handedOff } = useMeldHandoff(emit);
+const checkout = useHeadlessCheckout(() => emit("back"));
 
 const isBank = props.topUp.route === "bank";
 const title = computed(() => {
@@ -56,7 +65,7 @@ const { quote, cashAmount } = useJourneyQuote(() => props.topUp);
 /** Whether the payment screen is showing: neither still opening nor unavailable. */
 const showingPayment = computed(() => !waiting.value && !unavailable.value);
 /** Edge to edge for the card widget only; the transfer's details take the screen's own gutter. */
-const showingWidget = computed(() => showingPayment.value && !isBank);
+const showingWidget = computed(() => showingPayment.value && !isBank && !headless.value);
 // Not once the provider has filed a transaction: neither this app nor the adapter calls it off.
 const canCancel = computed(
   () =>
@@ -69,7 +78,11 @@ const country = computed(() => session.meldCountry ?? "DE");
 function goBack() {
   if (flow.confirmingCancel) flow.confirmingCancel = false;
   else if (showingFees.value) showingFees.value = false;
-  else emit("back");
+  else {
+    // The request stays open.
+    checkout.close();
+    emit("back");
+  }
 }
 
 /**
@@ -99,6 +112,9 @@ onMounted(async () => {
     opened = false;
   } finally {
     if (active) {
+      if (opened && !requests.meldHandedOff && session.meldOption !== null) {
+        checkout.resume(session.meldOption);
+      }
       unavailable.value = !opened;
       opening.value = false;
     }
@@ -161,6 +177,16 @@ onUnmounted(() => {
         This top-up is no longer available. Return to see your latest activity.
       </p>
     </div>
+
+    <HeadlessFundingRoute
+      v-else-if="headless"
+      :checkout="checkout"
+      :method="isBank ? 'bank' : 'card'"
+      :provider="asName(session.quoted?.provider ?? '')"
+      :receive="session.amountHuman"
+      :charge="session.quoted?.send ?? ''"
+      @leave="emit('back')"
+    />
 
     <!-- The transfer may already be on its way and nothing here can see it, so the choice gets
            the whole screen, exactly as it does on the journey. -->

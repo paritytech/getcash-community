@@ -10,6 +10,7 @@ import {
   DEPOSIT_WATCH_RETRY_MAX_MS,
   DEPOSIT_WATCH_RETRY_MS,
   HIDDEN_RESET_MS,
+  isTopUp,
   setRequestsClock,
   PAYMENT_WATCH_MS,
   TOMBSTONE_GRACE_MS,
@@ -353,6 +354,41 @@ describe("requests store: the chain step", () => {
     // A read that failed proves nothing: the tombstone stays.
     expect(requests.get(UNREAD_REF)).toMatchObject({ status: { kind: "cancelled" } });
     expect(await host.read(requestKey(UNREAD_REF))).not.toBeNull();
+  });
+
+  it("reads the burner of a request the rail ended unpaid, while a late payment can land", async () => {
+    const requests = useRequestsStore();
+    const at = FIXTURE_NOW;
+    const unpaid = (tradeN: number, startedAt: number): RequestRecord => {
+      const record = migrated({
+        ...cardRecord,
+        sourceId: "meld-bank",
+        tradeN,
+        startedAt,
+        depositExpiresAt: startedAt + 40 * MINUTE,
+      });
+      if (!isTopUp(record)) throw new Error("fixture is not a top-up");
+      const failure = { kind: "expired", message: "Nobody paid" } as const;
+      return {
+        ...record,
+        status: { kind: "failed", at, recoverable: false },
+        failure: { ...failure, step: "deposit", recoverable: false },
+        rail: { ...record.rail, status: "failed", stage: "failed", failure },
+      };
+    };
+    const LATE_REF = requestRefOf("meld-bank", 7);
+    const OLD_REF = requestRefOf("meld-bank", 8);
+    await requests.create(LATE_REF, unpaid(7, at - 2 * 60 * MINUTE));
+    await requests.create(OLD_REF, unpaid(8, at - PAYMENT_WATCH_MS - TOMBSTONE_GRACE_MS - MINUTE));
+    chain.burners.set("meld-bank:7", { address: "burner-7", free: 5_000_000_000n });
+
+    await requests.reconcile("boot");
+
+    expect(chain.probes).toEqual(["meld-bank:7"]);
+    expect(requests.get(LATE_REF)).toMatchObject({
+      status: { kind: "deposit-seen", via: "chain" },
+    });
+    expect(requests.get(LATE_REF)).not.toHaveProperty("failure");
   });
 
   it("waiting entry is read only when the worker is stale or unknown", async () => {

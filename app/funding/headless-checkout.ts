@@ -19,6 +19,7 @@ import {
   type HeadlessOption,
   type HeadlessOrder,
 } from "@getsome/meld";
+import { asName } from "./top-up-projection";
 
 export interface CheckoutPorts {
   readonly api: Pick<HeadlessClient, "saveCustomer" | "getReadiness" | "acceptTerms" | "startKyc">;
@@ -27,6 +28,8 @@ export interface CheckoutPorts {
   requote(): Promise<void>;
   /** Places the order of the quote on screen. A repeat sends the same call. */
   order(): Promise<HeadlessOrder>;
+  /** The order of a request the buyer left. Null when it can no longer be paid here. */
+  resume(): Promise<HeadlessOrder | null>;
   /** Leaves a provider out of the next quotes. */
   exclude(provider: string): void;
   /** Gives up the burner of the quote on screen: an order exists for it that cannot be opened. */
@@ -50,10 +53,6 @@ const FRESH_QUOTE_MS = 30_000;
 
 const POLLED = new Set<CheckoutScreen["name"]>(["checking", "kyc", "waiting"]);
 const NO_MONEY = "No money was taken.";
-
-/** A provider code as a name: `BANXA` gives "Banxa". */
-export const providerName = (provider: string): string =>
-  provider.charAt(0).toUpperCase() + provider.slice(1).toLowerCase();
 
 const messageOf = (error: unknown): string =>
   refusalOf(error) !== undefined && error instanceof Error
@@ -112,7 +111,7 @@ export function createHeadlessCheckout(ports: CheckoutPorts) {
       case "price":
         return void checkPrice(run);
       case "ordering":
-        return void placeOrder(run);
+        return void placeOrder(run, screen.resumed === true);
       case "tracking":
         return void ports.markPaid();
       case "paused":
@@ -173,9 +172,7 @@ export function createHeadlessCheckout(ports: CheckoutPorts) {
     // An order exists. If it cannot be withdrawn, a payment can be on its way: only track it.
     if (order.value !== null && !(await ports.cancel())) return void ports.markPaid();
     ports.exclude(provider);
-    close(
-      `${providerName(provider)} cannot take this payment. ${NO_MONEY} This is the next option.`,
-    );
+    close(`${asName(provider)} cannot take this payment. ${NO_MONEY} This is the next option.`);
     await ports.requote();
   }
 
@@ -202,17 +199,19 @@ export function createHeadlessCheckout(ports: CheckoutPorts) {
     dispatch({ type: "price", moved: fresh.charge !== agreed });
   }
 
-  async function placeOrder(id: number): Promise<void> {
+  /** `resumed`: the request is open already. Its order is read again and nothing else is offered. */
+  async function placeOrder(id: number, resumed: boolean): Promise<void> {
     for (let attempt = 0; id === run; attempt += 1) {
       try {
-        const placed = await ports.order();
+        const placed = await (resumed ? ports.resume() : ports.order());
         if (id !== run) return;
+        if (placed === null) return dispatch({ type: "order-failed", failure: "exists" });
         order.value = placed;
         return dispatch({ type: "ordered", surface: placed.surface });
       } catch (e) {
         if (id !== run) return;
         const failure = orderFailureOf(e);
-        if (failure === "exists") {
+        if (failure === "exists" && !resumed) {
           await ports.skipBurner();
           close(`The payment could not start. ${NO_MONEY} Try again.`);
           return ports.requote();
@@ -275,13 +274,18 @@ export function createHeadlessCheckout(ports: CheckoutPorts) {
       const codes = screen.documents.map((document) => document.code);
       return send(() => ports.api.acceptTerms(provider, codes));
     },
-    kycDone: () => dispatch({ type: "submitted" }),
     confirm(): void {
       if (charges.value !== null) agreed = charges.value.now;
       dispatch({ type: "confirmed" });
     },
-    card: (event: CheckoutEvent) => dispatch(event),
-    bankPaid: () => dispatch({ type: "bank-paid" }),
+    /** Opens a request the buyer left, to pay it now. */
+    resume(open: HeadlessOption): void {
+      close();
+      option.value = open;
+      checkout.value = { screen: { name: "paused" } };
+      dispatch({ type: "resumed" });
+    },
+    dispatch,
     /** Back: an open request stays and can be resumed; before the order, the checkout closes. */
     leave(): void {
       const name = checkout.value?.screen.name;
