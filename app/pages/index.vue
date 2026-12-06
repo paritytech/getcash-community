@@ -56,6 +56,7 @@ function routeLabel(route: FundingRoute): string {
 const {
   selection,
   activePackage,
+  activeRoute,
   loading,
   routeError,
   continueToPackage: loadPackage,
@@ -363,14 +364,12 @@ onMounted(async () => {
     @back="returnFromTopUp"
     @handoff="handOffToJourney"
   />
-  <!-- Keyed by the route, not just by the component: card and bank are served by one package, so
-       switching between them leaves `:is` unchanged and Vue would patch the mounted screen rather
-       than remount it — leaving a route that reads its own selection once, at setup, showing the
-       method the buyer just left. -->
+  <!-- Keyed by the loaded route: card and bank share one package, which reads its method once, at
+       setup. Not `selection.route`, which changes before the new package has loaded. -->
   <component
     :is="activePackage"
     v-else-if="activePackage && selection"
-    :key="selection.route"
+    :key="activeRoute ?? undefined"
     :selection="selection"
     @back="returnToSelector()"
     @change-amount="returnToSelector()"
