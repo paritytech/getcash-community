@@ -82,6 +82,7 @@ import {
 import { requestRefKey, requestRefOf, type RequestRef } from "../utils/request-index";
 import { estimateSourceFromCash } from "~~/lib/demo-rates";
 import {
+  claimedMockTrade,
   createMockCoinageSession,
   depositTokenOf,
   workerSessionId,
@@ -480,10 +481,10 @@ export const useSessionStore = defineStore("session", () => {
   );
   /** The on-screen request has its live session, so a cancel can clear the slot it holds. */
   const cancelReady = computed(() => live.value !== null || mock.value !== null);
-  /** The trade number the next mock request takes: one past the highest this source has a record
-   *  for, so a browser session's requests never share a key. */
+  /** The trade number the next mock request takes: one past the highest this source has claimed
+   *  or has a record for, so no two requests share a key. */
   function nextMockTradeN(sourceId: string): number {
-    let highest = 0;
+    let highest = claimedMockTrade(sourceId);
     for (const { ref } of requests.records) {
       if (effectiveSourceId(ref) === sourceId) highest = Math.max(highest, ref.tradeN);
     }
@@ -2406,7 +2407,7 @@ export const useSessionStore = defineStore("session", () => {
 
   /** Gives up the burner of the quote on screen: the next quote takes the next trade number. */
   async function skipMeldBurner(): Promise<void> {
-    await live.value?.advanceTrade();
+    await (mock.value ?? live.value)?.advanceTrade();
   }
 
   /** The order of the re-opened headless request, to pay it now. Null: it is only tracked. */

@@ -680,6 +680,37 @@ export function mockEntropy(): EntropyPort {
   };
 }
 
+const MOCK_TRADES_KEY = "getsome.mock.trades";
+
+function mockTradeClaims(): Record<string, number> {
+  try {
+    const stored: unknown = JSON.parse(window.localStorage.getItem(MOCK_TRADES_KEY) ?? "{}");
+    if (typeof stored !== "object" || stored === null) return {};
+    const claims = Object.entries(stored).filter(([, n]) => Number.isInteger(n) && n >= 1);
+    return Object.fromEntries(claims) as Record<string, number>;
+  } catch {
+    return {};
+  }
+}
+
+/**
+ * The highest trade number `sourceId` has claimed. The browser keeps it beside the mock root: a
+ * number used again under the same root repeats the key of a request the adapter already has.
+ */
+export function claimedMockTrade(sourceId: string): number {
+  return mockTradeClaims()[sourceId] ?? 0;
+}
+
+function claimMockTrade(sourceId: string, n: number): void {
+  const claims = mockTradeClaims();
+  if (n <= (claims[sourceId] ?? 0)) return;
+  try {
+    window.localStorage.setItem(MOCK_TRADES_KEY, JSON.stringify({ ...claims, [sourceId]: n }));
+  } catch {
+    return;
+  }
+}
+
 /**
  * Offline world: the real session and state machine over scriptable fakes, with no host or network.
  */
@@ -704,6 +735,7 @@ export async function createMockCoinageSession(
   const storage = createMemoryAdapter();
   const entropy = mockEntropy();
   const tradeN = args.tradeN ?? 1;
+  const entropyLabel = tradeEntropyLabel(args.sourceId, tradeN);
   const session = createPayment({
     recipient: args.recipient,
     handoff: handoff.handoff,
@@ -721,11 +753,10 @@ export async function createMockCoinageSession(
         }),
     conversion: route,
     sourceId: args.sourceId,
+    // As the live world: each trade number has its own burner, so its own request key.
+    entropyLabel,
   });
-  // The burner as the live world derives it: the entropy port's seed for the trade's label.
-  const burnerAddress = deriveKeypairWithSecret(
-    await entropy.deriveSeed(tradeEntropyLabel(args.sourceId, tradeN)),
-  ).address;
+  const burnerAddress = deriveKeypairWithSecret(await entropy.deriveSeed(entropyLabel)).address;
   const handoffPayload = handoffPayloadOnce(session, async () => ({
     label: tradeEntropyLabelString(args.sourceId, tradeN),
     burnerAddress,
@@ -752,7 +783,9 @@ export async function createMockCoinageSession(
     tradeN,
     handoffPayload,
     route,
-    async advanceTrade() {},
+    async advanceTrade() {
+      claimMockTrade(args.sourceId, tradeN);
+    },
   };
 }
 
