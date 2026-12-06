@@ -18,6 +18,8 @@ export interface MeldQuoteContext {
   /** The method's fiat limits in `fiat`, from the corridor, when the caller has them. The rate
    *  probe starts at `min`; without one it starts at a guess and learns a bound from a refusal. */
   readonly limits?: { readonly min?: string; readonly max?: string };
+  /** Providers that refused this buyer. Their lines are left out, so the next option is quoted. */
+  readonly excludedProviders?: readonly string[];
 }
 
 /**
@@ -57,19 +59,19 @@ export interface MeldQuoteRaw {
   readonly destinationAmount: string;
 }
 
-/** The line delivering the most crypto; ties broken by higher customerScore. */
+/** The lines in the order they are offered: most crypto first; ties by higher customerScore, then
+ *  as Meld sent them. */
+export function rankQuotes(quotes: readonly MeldQuoteEntry[]): MeldQuoteEntry[] {
+  return [...quotes].sort(
+    (a, b) =>
+      Number(b.destinationAmount) - Number(a.destinationAmount) ||
+      (b.customerScore ?? 0) - (a.customerScore ?? 0),
+  );
+}
+
+/** The first line of `rankQuotes`. */
 export function pickBestQuote(quotes: readonly MeldQuoteEntry[]): MeldQuoteEntry | null {
-  let best: MeldQuoteEntry | null = null;
-  for (const q of quotes) {
-    if (best === null) {
-      best = q;
-      continue;
-    }
-    const more = Number(q.destinationAmount) > Number(best.destinationAmount);
-    const tie = Number(q.destinationAmount) === Number(best.destinationAmount);
-    if (more || (tie && (q.customerScore ?? 0) > (best.customerScore ?? 0))) best = q;
-  }
-  return best;
+  return rankQuotes(quotes)[0] ?? null;
 }
 
 /** Correction passes after the first probe. */
@@ -92,12 +94,13 @@ async function forwardBest(
     sourceAmount,
     paymentMethodType: ctx.method,
   });
-  if (!quotes || quotes.length === 0) {
+  const offered = (quotes ?? []).filter((q) => !ctx.excludedProviders?.includes(q.serviceProvider));
+  if (offered.length === 0) {
     throw new Error(
       `No Meld provider offers ${ctx.method} for ${ctx.token.meldCurrencyCode} in ${ctx.country}`,
     );
   }
-  const best = pickBestQuote(quotes);
+  const best = pickBestQuote(offered);
   if (!best) throw new Error("Meld returned no usable quote line");
   return best;
 }

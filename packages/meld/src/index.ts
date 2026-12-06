@@ -68,6 +68,7 @@ export {
   computeMeldQuote,
   MeldAmountOutOfRangeError,
   pickBestQuote,
+  rankQuotes,
   type MeldQuoteContext,
   type MeldQuoteRaw,
 } from "./quote";

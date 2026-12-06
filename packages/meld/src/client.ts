@@ -3,6 +3,7 @@
 // `createFakeMeldClient` is the offline stand-in.
 
 import { parseMeldAssets, type MeldAsset } from "@getsome/core";
+import { feesOf, type QuoteFees } from "./fees";
 import { AdapterRefusal, createAdapterHttp } from "./http";
 
 export {
@@ -48,26 +49,15 @@ export interface MeldSellQuoteRequest {
 /** One provider's quote line (Transak, Koywe, ...). Field names are Meld's, verbatim. On a buy
  *  `sourceAmount` is fiat and `destinationAmount` crypto; on a sell the two swap, and the fees are
  *  still fiat, taken off the payout. */
-export interface MeldQuoteEntry {
+export interface MeldQuoteEntry extends QuoteFees {
   readonly serviceProvider: string;
   /** Fiat charged (decimal string). */
   readonly sourceAmount: string;
+  /** A headless line only: what the buyer pays when the provider adds fees on top of
+   *  `sourceAmount`. Equal to it when it adds none. */
+  readonly sourceTotalAmount?: string;
   /** Crypto delivered for that fiat (decimal string). */
   readonly destinationAmount: string;
-  /** The whole fee, and the components it is made of. Meld sends each as its own field; they are
-   *  reported verbatim rather than derived, so a component missing from a quote simply is not
-   *  shown. Observed on card quotes: `transactionFee + partnerFee === totalFee`, `networkFee`
-   *  null. */
-  readonly totalFee?: string;
-  /** The provider's own fee (Transak's, say). */
-  readonly transactionFee?: string;
-  /** The chain's own charge for the provider's outgoing transfer to the address it was given —
-   *  Meld: "outgoing transactions to external cryptocurrency addresses typically incur a 'mining'
-   *  or 'network' fee". It covers the delivery and stops there; nothing the receiver goes on to do
-   *  with the funds is in it. */
-  readonly networkFee?: string;
-  /** Our cut, surfaced to the buyer as the service fee. */
-  readonly partnerFee?: string;
   /** Meld's provider ranking; higher is better. Used only to break ties. */
   readonly customerScore?: number;
 }
@@ -219,6 +209,8 @@ export interface MeldEndpointConfig {
   redirectUrl?: string;
   /** Proves the caller: `devAdapterFetch` or `personhoodAdapterFetch`. Defaults to global fetch. */
   fetchImpl?: typeof fetch;
+  /** `headless` asks for buy quotes the buyer can pay inside the product. Default: the widget's. */
+  integration?: "headless";
 }
 
 /** How long a status read may take before it fails: every poller of an id waits on the same read. */
@@ -264,10 +256,8 @@ function toQuoteEntries(raw: Record<string, unknown>[]): MeldQuoteEntry[] {
       serviceProvider: String(q.serviceProvider),
       sourceAmount: String(q.sourceAmount ?? ""),
       destinationAmount: String(q.destinationAmount ?? ""),
-      ...(q.totalFee != null ? { totalFee: String(q.totalFee) } : {}),
-      ...(q.transactionFee != null ? { transactionFee: String(q.transactionFee) } : {}),
-      ...(q.networkFee != null ? { networkFee: String(q.networkFee) } : {}),
-      ...(q.partnerFee != null ? { partnerFee: String(q.partnerFee) } : {}),
+      ...(q.sourceTotalAmount != null ? { sourceTotalAmount: String(q.sourceTotalAmount) } : {}),
+      ...feesOf(q),
       // Meld returns customerScore as a string. Coerce it and keep it only when finite.
       ...((): { customerScore?: number } => {
         // A blank score is unscored, not 0.
@@ -526,6 +516,7 @@ export function createMeldClient(config: MeldEndpointConfig): MeldClientLike & M
           destinationCurrencyCode: req.destinationCurrencyCode,
           sourceAmount: req.sourceAmount, // Meld's quote is source-denominated (forward)
           paymentMethodType: req.paymentMethodType,
+          ...(config.integration === undefined ? {} : { integration: config.integration }),
         },
         "The quote",
         req.country,
