@@ -1,7 +1,8 @@
 <script setup lang="ts">
-// A card or bank rail that routes nothing from the chosen region, or whose providers there are all
-// failing right now, top-up or withdrawal: the amount, why, the region (still live, as one way
-// out), and crypto. An amount the method takes but outside its limits is `AmountOutOfRange`'s.
+// A card or bank rail that routes nothing from the chosen region, whose providers there are all
+// failing right now, or whose providers all refused this buyer, top-up or withdrawal: the amount,
+// why, the region (still live, as one way out), and crypto. An amount the method takes but outside
+// its limits is `AmountOutOfRange`'s.
 import { Info } from "lucide-vue-next";
 import { computed } from "vue";
 import { inCountry } from "~~/lib/supported";
@@ -24,6 +25,8 @@ const props = defineProps<{
   minimum: { amount: string; fiat: string } | null;
   /** The region routes the method, but its providers are failing right now. */
   temporarily?: boolean;
+  /** The providers that refused this buyer, by name. No payment was opened. */
+  refusedBy?: readonly string[];
 }>();
 defineEmits<{
   region: [];
@@ -31,11 +34,14 @@ defineEmits<{
 }>();
 
 const topUp = computed(() => props.direction === "top-up");
-const message = computed(
-  () =>
-    `${props.method === "bank" ? "Bank" : "Card"} ${topUp.value ? "transfer" : "payout"} isn't available ${inCountry(props.countryName)}${props.temporarily ? " right now" : ""}`,
+const refused = computed(() => (props.refusedBy?.length ?? 0) > 0);
+const message = computed(() =>
+  refused.value
+    ? `${props.refusedBy?.join(" and ")} can't take this payment`
+    : `${props.method === "bank" ? "Bank" : "Card"} ${topUp.value ? "transfer" : "payout"} isn't available ${inCountry(props.countryName)}${props.temporarily ? " right now" : ""}`,
 );
 const hint = computed(() => {
+  if (refused.value) return "No money was taken. Try another payment method, or use crypto.";
   const elsewhere = topUp.value ? "pay from another country" : "get paid in another country";
   return props.temporarily
     ? `Try again later, or change it above if you ${elsewhere}.`
@@ -43,7 +49,7 @@ const hint = computed(() => {
 });
 // A minimum means nothing while no provider answers.
 const minRows = computed(() =>
-  props.minimum && !props.temporarily
+  props.minimum && !props.temporarily && !refused.value
     ? [
         {
           label: topUp.value ? "Min. payment" : "Min. payout",

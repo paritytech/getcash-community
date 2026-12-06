@@ -11,6 +11,7 @@ import { fmtFiat, isMoneyAmount } from "../../../utils/money";
 import { fiatAmountRejected, fiatOutOfRange } from "../../../funding/out-of-range";
 import { sessionFailed } from "../../../funding/session-failure";
 import type { FundingRoute } from "../../../funding/selection";
+import { asName } from "../../../funding/top-up-projection";
 import DetailRows from "../../ui/DetailRows.vue";
 import PillButton from "../../ui/PillButton.vue";
 import RateErrorScreen from "../../ui/RateErrorScreen.vue";
@@ -171,6 +172,7 @@ async function next() {
     :country-name="countryLabel"
     :minimum="methodMinimum(session.meldCorridor, meldMethod)"
     :temporarily="isMethodDown(session.meldCorridor, meldMethod)"
+    :refused-by="session.meldExcluded.map(asName)"
     @region="emit('currency')"
     @use-crypto="emit('switchRoute', 'crypto')"
   />

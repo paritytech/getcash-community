@@ -91,6 +91,7 @@ export {
 export {
   computeMeldQuote,
   MeldAmountOutOfRangeError,
+  MeldProvidersRefusedError,
   pickBestQuote,
   rankQuotes,
   type MeldQuoteContext,

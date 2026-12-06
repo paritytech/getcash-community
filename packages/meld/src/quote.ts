@@ -44,6 +44,14 @@ export class MeldAmountOutOfRangeError extends Error {
   }
 }
 
+/** Every provider in the quote is one the caller left out: none is left for this buyer. */
+export class MeldProvidersRefusedError extends Error {
+  constructor(readonly providers: readonly string[]) {
+    super(`Every provider of this quote was left out: ${providers.join(", ")}`);
+    this.name = "MeldProvidersRefusedError";
+  }
+}
+
 /** A limit's decimal text as a positive number, or undefined. */
 function positive(text: string | undefined): number | undefined {
   const n = Number(text);
@@ -94,8 +102,10 @@ async function forwardBest(
     sourceAmount,
     paymentMethodType: ctx.method,
   });
-  const offered = (quotes ?? []).filter((q) => !ctx.excludedProviders?.includes(q.serviceProvider));
+  const all = quotes ?? [];
+  const offered = all.filter((q) => !ctx.excludedProviders?.includes(q.serviceProvider));
   if (offered.length === 0) {
+    if (all.length > 0) throw new MeldProvidersRefusedError(all.map((q) => q.serviceProvider));
     throw new Error(
       `No Meld provider offers ${ctx.method} for ${ctx.token.meldCurrencyCode} in ${ctx.country}`,
     );

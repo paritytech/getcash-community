@@ -21,6 +21,7 @@ import { fmtFiat, isMoneyAmount } from "../../../utils/money";
 import { fiatAmountRejected, fiatOutOfRange } from "../../../funding/out-of-range";
 import { sessionFailed } from "../../../funding/session-failure";
 import type { FundingRoute } from "../../../funding/selection";
+import { asName } from "../../../funding/top-up-projection";
 import CashAmount from "../../ui/CashAmount.vue";
 import PillButton from "../../ui/PillButton.vue";
 import RateErrorScreen from "../../ui/RateErrorScreen.vue";
@@ -153,6 +154,7 @@ function useAmount(cash: string) {
       :country-name="countryLabel"
       :minimum="methodMinimum(session.meldCorridor, 'bank')"
       :temporarily="isMethodDown(session.meldCorridor, 'bank')"
+      :refused-by="session.meldExcluded.map(asName)"
       @region="emit('currency')"
       @use-crypto="emit('switchRoute', 'crypto')"
     />

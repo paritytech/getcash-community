@@ -48,6 +48,7 @@ import {
   ensureMeldAssets,
   isAdapterOutage,
   MeldAmountOutOfRangeError,
+  MeldProvidersRefusedError,
   optionOf,
   orderRecordOf,
   pickBestQuote,
@@ -1213,6 +1214,12 @@ export const useSessionStore = defineStore("session", () => {
       if (refusal?.code === "AMOUNT_REJECTED") {
         quoted.value = null;
         quoteAmountRejected.value = true;
+        return;
+      }
+      // No provider is left for this buyer: the same quote cannot land, so there is no retry.
+      if (e instanceof MeldProvidersRefusedError) {
+        quoted.value = null;
+        meldMethodUnavailable.value = true;
         return;
       }
       failQuote(
@@ -2629,6 +2636,7 @@ export const useSessionStore = defineStore("session", () => {
     quoteOutOfRange,
     quoteAmountRejected,
     meldMethodUnavailable,
+    meldExcluded,
     supportedCountries,
     corridorByCountry,
     catalogLoading,
