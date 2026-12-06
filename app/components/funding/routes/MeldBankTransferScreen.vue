@@ -41,6 +41,10 @@ const props = defineProps<{
   /** Offer a cancel under the confirmation. Set when the transfer was re-opened from the list:
    *  there the details are all the buyer came back for, and leaving is the other way out. */
   cancellable?: boolean;
+  /** Continue opens no request: the headless checkout places the order. */
+  deferStart?: boolean;
+  /** Why the buyer is on the summary again. */
+  notice?: string | null;
 }>();
 // `fees` and `currency` open this route's drill-ins; `continue` asks the route for the details
 // step; `switchRoute` asks the shell for another package when no transfer can be routed from here.
@@ -124,7 +128,7 @@ async function openRequest() {
 /** Commit: the details step opens while its request is being made, and shows its own progress. */
 function onContinue() {
   emit("continue");
-  void openRequest();
+  if (!props.deferStart) void openRequest();
 }
 
 function requote() {
@@ -229,6 +233,7 @@ function useAmount(cash: string) {
             </span>
           </span>
         </div>
+        <p v-if="notice" class="text-body-m text-fg-secondary" role="status">{{ notice }}</p>
       </div>
 
       <template #actions>

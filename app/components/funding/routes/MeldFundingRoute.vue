@@ -4,13 +4,16 @@
 // the provider's details for the buyer to pay from their own banking app. Both hand off to the
 // journey once the payment is approved, asserted, or fails.
 import { computed, onMounted, onUnmounted, ref, watch } from "vue";
+import { isHeadlessBuy } from "~~/lib/meld-integration";
 import { corridorOptions, type CountryOption } from "~~/lib/supported";
 import { detectCountry, useDetectedCountry } from "../../../composables/useDetectedCountry";
+import { useHeadlessCheckout } from "../../../composables/useHeadlessCheckout";
 import { useMeldHandoff } from "../../../composables/useMeldHandoff";
 import { useScreen } from "../../../composables/useScreen";
 import { useStateDirector } from "../../../composables/useStateDirector";
 import { useVisibilityReconcile } from "../../../composables/useVisibilityReconcile";
 import { fundingSelectorConfig } from "../../../funding/config";
+import { providerName } from "../../../funding/headless-checkout";
 import { isDemoBuild } from "../../../utils/demo";
 import { isMoneyAmount } from "../../../utils/money";
 import type { FundingPackageEmits } from "../../../funding/handoff";
@@ -20,6 +23,7 @@ import { useRequestsStore } from "../../../stores/requests";
 import { useSessionStore } from "../../../stores/session";
 import { useJourneyQuote } from "../../../composables/useJourneyQuote";
 import CurrencySelectScreen from "./CurrencySelectScreen.vue";
+import HeadlessFundingRoute from "./HeadlessFundingRoute.vue";
 import MeldBankTransferScreen from "./MeldBankTransferScreen.vue";
 import MeldFeeDetailsScreen from "./MeldFeeDetailsScreen.vue";
 import MeldPayScreen from "./MeldPayScreen.vue";
@@ -46,6 +50,9 @@ const flow = useFlowStore();
 useVisibilityReconcile();
 useStateDirector();
 const { handedOff } = useMeldHandoff(emit);
+/** A headless build pays inside the app: the checkout takes the place of the provider's widget. */
+const checkout = isHeadlessBuy() ? useHeadlessCheckout(() => emit("back")) : null;
+const checkoutScreen = computed(() => checkout?.checkout.value?.screen ?? null);
 
 // "Top up via card" / "Top up via bank": the toolbar names the whole action, since the
 // screen below it no longer spells out the provider or the method.
@@ -84,7 +91,8 @@ if (isDemoBuild()) {
 }
 
 function goBack() {
-  if (showingCurrency.value) showingCurrency.value = false;
+  if (checkoutScreen.value !== null) checkout?.leave();
+  else if (showingCurrency.value) showingCurrency.value = false;
   else if (showingFees.value) showingFees.value = false;
   // Back off the details is back to the summary; the request it opened stays, and Continue
   // returns to it rather than opening a second one.
@@ -92,7 +100,7 @@ function goBack() {
   else emit("back");
 }
 /** The widget stage, card only: a request exists and the payment is still to be made. */
-const paying = computed(() => !isBank && flow.screen === "journey");
+const paying = computed(() => !isBank && checkout === null && flow.screen === "journey");
 useScreen(() => {
   if (session.resuming) return null;
   if (showingCurrency.value) return "region";
@@ -226,7 +234,7 @@ onUnmounted(() => {
   <ScreenShell
     :title="paying ? '' : showingCurrency ? 'Choose payment country' : showingFees ? 'Fees' : title"
     :back="!requests.claiming && !session.resuming && !session.cancelling"
-    :edge="paying"
+    :edge="paying || checkoutScreen?.name === 'kyc'"
     @back="goBack"
   >
     <template
@@ -259,6 +267,15 @@ onUnmounted(() => {
       />
       <p class="text-body-m text-fg-secondary">Opening your top-up…</p>
     </div>
+    <HeadlessFundingRoute
+      v-else-if="checkout !== null && checkoutScreen !== null"
+      :checkout="checkout"
+      :method="route"
+      :provider="providerName(session.quoted?.provider ?? '')"
+      :receive="session.amountHuman"
+      :charge="session.quoted?.send ?? ''"
+      @leave="emit('back')"
+    />
     <!-- Bank: both steps in one component, with the drill-ins laid over them. It stays mounted
            behind them — re-creating it would reload the provider's details page. -->
     <template v-else-if="isBank">
@@ -285,7 +302,9 @@ onUnmounted(() => {
         :step="bankStep"
         @fees="showingFees = true"
         @currency="showingCurrency = true"
-        @continue="bankStep = 'details'"
+        :defer-start="checkout !== null"
+        :notice="checkout?.notice.value"
+        @continue="checkout ? checkout.begin() : (bankStep = 'details')"
         @leave="emit('back')"
         @switch-route="emit('switchRoute', $event)"
         @change-amount="emit('changeAmount')"
@@ -323,6 +342,9 @@ onUnmounted(() => {
     />
     <MeldPayScreen
       v-else
+      :defer-start="checkout !== null"
+      :notice="checkout?.notice.value"
+      @continue="checkout?.begin()"
       @fees="showingFees = true"
       @currency="showingCurrency = true"
       @switch-route="emit('switchRoute', $event)"

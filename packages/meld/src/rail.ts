@@ -13,6 +13,7 @@ import {
   type SourceId,
 } from "@getsome/core";
 import type { MeldClientLike } from "./client";
+import { requestHeadlessDeposit, type HeadlessOrders } from "./headless/deposit";
 import { computeMeldQuote, type MeldQuoteContext } from "./quote";
 import { requestMeldDeposit } from "./session";
 import { getMeldStatus } from "./status";
@@ -40,6 +41,10 @@ export interface MeldRailOptions {
   token?: MeldQuoteContext["token"];
   /** The method's fiat limits in `fiat`, from the corridor; see `MeldQuoteContext.limits`. */
   limits?: MeldQuoteContext["limits"];
+  /** See `MeldQuoteContext.excludedProviders`. */
+  excludedProviders?: MeldQuoteContext["excludedProviders"];
+  /** Set, the deposit is a headless order: no pay page exists. Unset, a hosted pay session. */
+  headless?: HeadlessOrders;
 }
 
 /** Default Meld payment-method code per UI category. Bank codes are region-specific. */
@@ -78,6 +83,7 @@ export function createMeldRail(opts: MeldRailOptions): MeldRail {
     token,
     method: paymentMethodType,
     ...(opts.limits === undefined ? {} : { limits: opts.limits }),
+    ...(opts.excludedProviders === undefined ? {} : { excludedProviders: opts.excludedProviders }),
   };
 
   // Session pay URLs, keyed by depositChannelId, filled at requestDepositAddress time.
@@ -96,6 +102,7 @@ export function createMeldRail(opts: MeldRailOptions): MeldRail {
       return computeMeldQuote(opts.client, context, req);
     },
     async requestDepositAddress(args: OpenChannelArgs): Promise<DepositChannel> {
+      if (opts.headless !== undefined) return requestHeadlessDeposit(opts.headless, args);
       // Capture happens on the provider's hosted page, shown in an in-app WebView.
       const { channel, widgetUrl } = await requestMeldDeposit(opts.client, args);
       payUrls.set(channel.depositChannelId, widgetUrl);

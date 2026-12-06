@@ -41,20 +41,27 @@ import {
 import type { DepositMismatch } from "../funding/deposit-mismatch";
 import { priceWaitStage, type HeldDeposit } from "../funding/timeline/price";
 import {
+  chargeOf,
   createFakeMeldClient,
   createMeldClient,
   createMeldRail,
   ensureMeldAssets,
   isAdapterOutage,
   MeldAmountOutOfRangeError,
+  optionOf,
   pickBestQuote,
   refusalOf,
   shareStatusReads,
+  type HeadlessOption,
+  type HeadlessOrder,
+  type HeadlessOrders,
   type MeldClientLike,
   type MeldQuoteRaw,
 } from "@getsome/meld";
 import { CASH_DECIMALS } from "@getsome/people";
 import { adapterFetch } from "~~/lib/adapter-fetch";
+import { headlessClient } from "~~/lib/meld-customer";
+import { isHeadlessBuy } from "~~/lib/meld-integration";
 import {
   CatalogUnread,
   countryName,
@@ -346,7 +353,7 @@ function warnOnFeeSplitDrift(raw: MeldQuoteRaw): void {
 function meldQuotedView(raw: MeldQuoteRaw, sizing: FundingSizing): QuotedView {
   warnOnFeeSplitDrift(raw);
   return {
-    send: raw.provider.sourceAmount,
+    send: chargeOf(raw.provider),
     symbol: raw.context.fiat,
     fee: raw.provider.totalFee ?? null,
     provider: raw.provider.serviceProvider,
@@ -422,6 +429,12 @@ export const useSessionStore = defineStore("session", () => {
   const cancelling = ref(false);
   /** Set when a cancel was refused because the payment is already on its way; shown to the buyer. */
   const cancelNotice = ref<string | null>(null);
+  /** A headless buy: the option of the quote on screen, and the order placed for it. The order
+   *  stays in memory only: a card order holds a payment credential. */
+  const meldOption = shallowRef<HeadlessOption | null>(null);
+  const meldOrder = shallowRef<HeadlessOrder | null>(null);
+  /** Providers that refused this buyer. The next quotes leave them out. */
+  const meldExcluded = ref<readonly string[]>([]);
 
   // Monotonic guard for async quote work. Every fetchQuote and reset bumps it; a resolution
   // with a stale token disposes what it built.
@@ -477,6 +490,7 @@ export const useSessionStore = defineStore("session", () => {
   function setAmount(human: string) {
     amountHuman.value = human;
     amountBase.value = toCashBase(human);
+    meldExcluded.value = [];
     quoted.value = null;
     quoteError.value = null;
     quoteOutOfRange.value = null;
@@ -501,6 +515,7 @@ export const useSessionStore = defineStore("session", () => {
   function setMeldCountry(code: string) {
     if (code === meldCountry.value) return;
     meldCountry.value = code;
+    meldExcluded.value = [];
     quoted.value = null;
     quoteError.value = null;
     quoteOutOfRange.value = null;
@@ -518,6 +533,8 @@ export const useSessionStore = defineStore("session", () => {
     meldFundingRequestId = null;
     meldServiceProvider = null;
     meldStatusClient = null;
+    meldOption.value = null;
+    meldOrder.value = null;
     cancelNotice.value = null;
     sub?.unsubscribe();
     sub = null;
@@ -759,13 +776,23 @@ export const useSessionStore = defineStore("session", () => {
     const meldBaseUrl = import.meta.env.VITE_MELD_BASE_URL as string | undefined;
     // Land the widget on the adapter's frameable return page.
     const redirectUrl = meldBaseUrl ? `${meldBaseUrl}/meld/return` : undefined;
+    const headless = meldBaseUrl !== undefined && meldBaseUrl !== "" && isHeadlessBuy();
     const baseClient = meldBaseUrl
       ? createMeldClient({
           baseUrl: meldBaseUrl,
           fetchImpl: adapterFetch(),
           ...(redirectUrl ? { redirectUrl } : {}),
+          ...(headless ? { integration: "headless" as const } : {}),
         })
       : createFakeMeldClient();
+    const orders: HeadlessOrders = {
+      placeOrder: (request) => headlessClient().placeOrder(request),
+      onOrder(order, option) {
+        meldOrder.value = order;
+        meldFundingRequestId = order.fundingRequestId;
+        meldServiceProvider = option.provider;
+      },
+    };
     // The quote and the session below name Meld's code for the deposit token.
     await ensureMeldAssets(baseClient);
     // Core's status poll (the rail) and the store's poll read the same id; they share each read.
@@ -800,6 +827,8 @@ export const useSessionStore = defineStore("session", () => {
         paymentMethodType,
         token,
         ...(currency === region.fiat ? { limits: { min, max } } : {}),
+        excludedProviders: meldExcluded.value,
+        ...(headless ? { headless: orders } : {}),
       }),
     });
     return {
@@ -1154,6 +1183,7 @@ export const useSessionStore = defineStore("session", () => {
       meldRegionCountry = value.country;
       live.value = world;
       quoted.value = meldQuotedView(quote.raw as MeldQuoteRaw, world.fundingSizing);
+      meldOption.value = optionOf(quote.raw as MeldQuoteRaw);
       quoteFailures.value = 0;
     } catch (e: unknown) {
       if (epoch !== quoteEpoch) return; // a newer quote owns the state now
@@ -2353,6 +2383,17 @@ export const useSessionStore = defineStore("session", () => {
     return fromRail ?? meldResumeWidgetUrl.value;
   });
 
+  /** A refused provider is left out of the next quotes, until the amount or the country changes. */
+  function excludeMeldProvider(provider: string): void {
+    if (!meldExcluded.value.includes(provider))
+      meldExcluded.value = [...meldExcluded.value, provider];
+  }
+
+  /** Gives up the burner of the quote on screen: the next quote takes the next trade number. */
+  async function skipMeldBurner(): Promise<void> {
+    await live.value?.advanceTrade();
+  }
+
   /** Starts the store's poll of the Meld payment's status for the request on screen. Idempotent;
    *  a no-op until the request has a ref, a client and a funding-request id. */
   function pollMeldStatus(): void {
@@ -2569,6 +2610,10 @@ export const useSessionStore = defineStore("session", () => {
     meldResumeWidgetUrl,
     meldPayUrlPending,
     meldPayUrl,
+    meldOption,
+    meldOrder,
+    excludeMeldProvider,
+    skipMeldBurner,
     loading,
     resuming,
     faucetState,

@@ -24,6 +24,12 @@ import { devLog } from "~~/lib/log";
 import { trackAction } from "~~/lib/telemetry";
 import { cashAmount } from "../../../utils/cash";
 
+const props = defineProps<{
+  /** Continue emits `continue` and starts no request: the headless checkout places the order. */
+  deferStart?: boolean;
+  /** Why the buyer is on this screen again. */
+  notice?: string | null;
+}>();
 const session = useSessionStore();
 // switchRoute asks the shell to swap to the crypto package when this region does not route the
 // method; fees opens the fee-breakdown drill-in, currency the region picker.
@@ -32,6 +38,7 @@ const emit = defineEmits<{
   fees: [];
   currency: [];
   changeAmount: [];
+  continue: [];
 }>();
 
 // The adapter's buyer-facing refusal message, shown under the quote and blocking Continue.
@@ -136,6 +143,7 @@ const canContinue = computed(
 async function next() {
   if (!canContinue.value) return;
   trackAction("card.pay");
+  if (props.deferStart) return emit("continue");
   starting.value = true;
   startError.value = null;
   try {
@@ -232,6 +240,7 @@ async function next() {
       <DetailRows v-else :rows="quoteRows" />
     </div>
 
+    <p v-if="notice" class="mt-4 text-body-m text-fg-secondary" role="status">{{ notice }}</p>
     <p v-if="startError" class="mt-4 text-body-m text-fg-error">{{ startError }}</p>
 
     <template #actions>

@@ -10,6 +10,7 @@
 
 import { isMeldAssetId, meldCodeOf, type MeldAssetId } from "@getsome/core";
 import { adapterFetch } from "./adapter-fetch";
+import { isHeadlessBuy } from "./meld-integration";
 import { pageMeldAssets } from "./meld-assets";
 
 /** The catalog's default destination: what the pool tier's rail asks Meld to deliver. By the app's
@@ -147,6 +148,9 @@ const corridorKey = (destination: MeldAssetId, country: string, direction: Suppo
 /** The query tail a direction adds; a buy adds none, as the adapter's default. */
 const directionQuery = (direction: SupportedDirection) =>
   direction === "buy" ? "" : `&direction=${direction}`;
+/** The same for a corridor read. A headless buy keeps only what a provider serves with no widget. */
+const corridorQuery = (direction: SupportedDirection) =>
+  direction === "buy" && isHeadlessBuy() ? "&integration=headless" : directionQuery(direction);
 
 function isCategory(value: unknown): value is SupportedMethodCategory {
   return value === "card" || value === "bank" || value === "wallet" || value === "other";
@@ -240,7 +244,7 @@ export async function fetchCorridor(
   if (base === undefined) return null;
   try {
     const res = await adapterFetch()(
-      `${base.replace(/\/$/, "")}/supported?country=${encodeURIComponent(country)}&destinationCurrencyCode=${encodeURIComponent(await destinationCode(destination))}${directionQuery(direction)}`,
+      `${base.replace(/\/$/, "")}/supported?country=${encodeURIComponent(country)}&destinationCurrencyCode=${encodeURIComponent(await destinationCode(destination))}${corridorQuery(direction)}`,
       { headers: HEADERS },
     );
     if (!res.ok) return null;
@@ -278,7 +282,7 @@ export async function fetchSupportedCorridors(
   if (base === undefined) return null;
   try {
     const res = await adapterFetch()(
-      `${base.replace(/\/$/, "")}/supported/corridors?destinationCurrencyCode=${encodeURIComponent(await destinationCode(destination))}${directionQuery(direction)}`,
+      `${base.replace(/\/$/, "")}/supported/corridors?destinationCurrencyCode=${encodeURIComponent(await destinationCode(destination))}${corridorQuery(direction)}`,
       { headers: HEADERS },
     );
     if (!res.ok) return last;

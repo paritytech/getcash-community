@@ -1,0 +1,185 @@
+import { describe, expect, it, vi } from "vitest";
+import type { HeadlessOption, Readiness } from "@getsome/meld";
+import {
+  FAKE_BANK_ORDER,
+  FAKE_CARD_ORDER,
+  FAKE_READINESS,
+  fakeHeadlessClient,
+} from "@getsome/testing";
+import { AdapterRefusal } from "../packages/meld/src/http";
+import { createHeadlessCheckout } from "../app/funding/headless-checkout";
+
+const BANXA: HeadlessOption = {
+  provider: "BANXA",
+  country: "DE",
+  fiat: "EUR",
+  sourceAmount: "50",
+  destinationCurrencyCode: "DOT",
+  paymentMethodType: "CREDIT_DEBIT_CARD",
+};
+type Quote = { option: HeadlessOption; charge: string } | null;
+type Script = Parameters<typeof fakeHeadlessClient>[0];
+
+/** A checkout over the fake client. `requoted` is the quote the price check gets. */
+function setup(script: Script, opts: { requoted?: Quote; cancels?: boolean } = {}) {
+  const api = fakeHeadlessClient(script);
+  let quote: Quote = { option: BANXA, charge: "50" };
+  const ports = {
+    api,
+    quote: () => quote,
+    requote: vi.fn(async () => {
+      if (opts.requoted !== undefined) quote = opts.requoted;
+    }),
+    order: vi.fn(async () =>
+      api.placeOrder({
+        ...quote!.option,
+        idempotencyKey: "key-of-burner",
+        walletAddress: "burner",
+      }),
+    ),
+    exclude: vi.fn(),
+    skipBurner: vi.fn(async () => {}),
+    cancel: vi.fn(async () => opts.cancels ?? true),
+    markPaid: vi.fn(async () => {}),
+    left: vi.fn(),
+    wait: () => new Promise<void>((done) => setTimeout(done, 0)),
+  };
+  const checkout = createHeadlessCheckout(ports);
+  const screen = () => checkout.checkout.value?.screen.name ?? "quote";
+  const until = (name: string) => vi.waitFor(() => expect(screen()).toBe(name));
+  return { api, ports, checkout, screen, until };
+}
+
+const refusal = (status: number, code: string) => new AdapterRefusal("refused", status, code);
+
+describe("the headless checkout", () => {
+  it("takes a known customer to the card form, then to tracking", async () => {
+    const { api, ports, checkout, until } = setup({ readiness: ["ready"] });
+    await checkout.begin();
+    await until("card");
+    expect(api.calls[0]).toBe("customer:");
+    expect(checkout.order.value).toBe(FAKE_CARD_ORDER);
+    checkout.card({ type: "card-ready" });
+    checkout.card({ type: "card-submitted" });
+    expect(checkout.checkout.value?.screen.name).toBe("tracking");
+    expect(ports.markPaid).toHaveBeenCalledOnce();
+  });
+
+  it("takes a known customer to the bank details, and keeps the request when the buyer leaves", async () => {
+    const { ports, checkout, until } = setup({ readiness: ["ready"], orders: [FAKE_BANK_ORDER] });
+    await checkout.begin();
+    await until("bank");
+    checkout.leave();
+    expect(ports.left).toHaveBeenCalledOnce();
+    expect(ports.cancel).not.toHaveBeenCalled();
+  });
+
+  it("takes a new customer through details, terms and the identity check", async () => {
+    let step: Readiness["state"] = "details";
+    const { api, checkout, until } = setup({ readiness: () => FAKE_READINESS[step] });
+    await checkout.begin();
+    await until("identity");
+    step = "terms";
+    await checkout.submitIdentity({ firstName: "Ada", email: "ada@example.test" });
+    await until("terms");
+    step = "kyc";
+    await checkout.acceptTerms();
+    await until("kyc");
+    await vi.waitFor(() => expect(checkout.kycUrl.value).toBe("https://kyc.test/one-buyer"));
+    step = "waiting";
+    checkout.kycDone();
+    await until("waiting");
+    expect(checkout.kycUrl.value).toBeNull();
+    step = "ready";
+    await until("card");
+    expect(api.calls).toEqual(
+      expect.arrayContaining([
+        "customer:firstName,email",
+        "terms:BANXA:TERMS_OF_SERVICE",
+        "kyc:BANXA",
+      ]),
+    );
+  });
+
+  it("asks the buyer to confirm a price that moved", async () => {
+    const { ports, checkout, until } = setup(
+      { readiness: ["ready"] },
+      { requoted: { option: { ...BANXA, sourceAmount: "51" }, charge: "51" } },
+    );
+    await checkout.begin();
+    await until("confirm");
+    expect(checkout.charges.value).toEqual({ now: "51", before: "50" });
+    expect(ports.order).not.toHaveBeenCalled();
+    checkout.confirm();
+    await until("card");
+  });
+
+  it("reads the checklist of another provider that wins the price check", async () => {
+    const mercuryo = { ...BANXA, provider: "MERCURYO" };
+    const { api, checkout, until } = setup(
+      { readiness: ["ready"] },
+      { requoted: { option: mercuryo, charge: "50" } },
+    );
+    await checkout.begin();
+    await until("card");
+    expect(api.calls).toContain("readiness:MERCURYO");
+    expect(api.orderRequests).toMatchObject([{ provider: "MERCURYO" }]);
+  });
+
+  it.each<[string, Script]>([
+    ["a step the app cannot serve", { readiness: ["unavailable"] }],
+    ["a refused order", { readiness: ["ready"], orders: [refusal(400, "PROVIDER_REJECTED")] }],
+  ])("offers the next option after %s", async (_case, script) => {
+    const { ports, checkout, screen } = setup(script);
+    await checkout.begin();
+    await vi.waitFor(() => expect(ports.exclude).toHaveBeenCalledWith("BANXA"));
+    await vi.waitFor(() => expect(ports.requote).toHaveBeenCalled());
+    expect(screen()).toBe("quote");
+    expect(checkout.notice.value).toContain("Banxa cannot take this payment");
+    expect(ports.cancel).not.toHaveBeenCalled();
+  });
+
+  it("sends the same order call again when the first one got no answer", async () => {
+    const { ports, checkout, until } = setup({
+      readiness: ["ready"],
+      orders: [new TypeError("Failed to fetch"), FAKE_CARD_ORDER],
+    });
+    await checkout.begin();
+    await until("card");
+    expect(ports.order).toHaveBeenCalledTimes(2);
+    expect(ports.requote).toHaveBeenCalledOnce();
+  });
+
+  it("gives up a burner whose key already has a request", async () => {
+    const { ports, checkout, screen } = setup({
+      readiness: ["ready"],
+      orders: [refusal(409, "IDEMPOTENCY_KEY_REUSED")],
+    });
+    await checkout.begin();
+    await vi.waitFor(() => expect(ports.skipBurner).toHaveBeenCalledOnce());
+    expect(screen()).toBe("quote");
+    expect(ports.exclude).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ["withdraws the request and offers the next option", true],
+    ["only tracks when the request cannot be withdrawn", false],
+  ])("after a card form that fails before it is ready: %s", async (_case, cancels) => {
+    const { ports, checkout, until } = setup({ readiness: ["ready"] }, { cancels });
+    await checkout.begin();
+    await until("card");
+    checkout.card({ type: "card-error" });
+    await vi.waitFor(() => expect(ports.cancel).toHaveBeenCalledOnce());
+    await vi.waitFor(() => expect(ports.exclude).toHaveBeenCalledTimes(cancels ? 1 : 0));
+    await vi.waitFor(() => expect(ports.markPaid).toHaveBeenCalledTimes(cancels ? 0 : 1));
+  });
+
+  it("drops the order and the identity check page when it closes", async () => {
+    const { checkout, until } = setup({ readiness: ["ready"] });
+    await checkout.begin();
+    await until("card");
+    checkout.close();
+    expect(checkout.order.value).toBeNull();
+    expect(checkout.checkout.value).toBeNull();
+  });
+});
