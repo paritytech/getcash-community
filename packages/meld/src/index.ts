@@ -44,6 +44,7 @@ export {
   type CustomerFetchConfig,
   type CustomerKeyLike,
 } from "./headless/customer-fetch";
+export { documentLabel, identityFields, readProfile } from "./headless/forms";
 export { sameReadiness, screenOf, type ReadinessScreen } from "./headless/readiness";
 export {
   PROFILE_FIELDS,
