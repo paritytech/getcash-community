@@ -1,11 +1,9 @@
 <script setup lang="ts">
 // The identity check: the verification page, edge to edge. The URL is for one buyer and is
-// never logged or stored.
-import PillButton from "../../ui/PillButton.vue";
+// never logged or stored. The checkout reads the result; the buyer has nothing to confirm here.
 import ScreenFrame from "../../ui/ScreenFrame.vue";
 
 defineProps<{ url: string }>();
-const emit = defineEmits<{ done: [] }>();
 </script>
 
 <template>
@@ -18,10 +16,5 @@ const emit = defineEmits<{ done: [] }>();
       allow="camera *; microphone *"
       referrerpolicy="no-referrer"
     />
-    <template #actions>
-      <PillButton variant="secondary" class="mx-6 mt-3" @click="emit('done')">
-        I finished the check
-      </PillButton>
-    </template>
   </ScreenFrame>
 </template>

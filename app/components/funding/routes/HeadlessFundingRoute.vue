@@ -10,8 +10,9 @@ import HeadlessCardScreen from "../headless/HeadlessCardScreen.vue";
 import HeadlessIdentityScreen from "../headless/HeadlessIdentityScreen.vue";
 import HeadlessKycScreen from "../headless/HeadlessKycScreen.vue";
 import HeadlessPriceScreen from "../headless/HeadlessPriceScreen.vue";
+import HeadlessReviewScreen from "../headless/HeadlessReviewScreen.vue";
+import HeadlessSkeleton from "../headless/HeadlessSkeleton.vue";
 import HeadlessTermsScreen from "../headless/HeadlessTermsScreen.vue";
-import HeadlessWaitScreen from "../headless/HeadlessWaitScreen.vue";
 
 const props = defineProps<{
   checkout: HeadlessCheckout;
@@ -29,18 +30,13 @@ const emit = defineEmits<{ leave: [] }>();
 const { checkout: state, option, order, kycUrl, charges, busy, error } = props.checkout;
 const screen = computed(() => state.value?.screen ?? null);
 
-const WAITS: Readonly<Record<string, { title: string; body?: string }>> = {
-  checking: { title: "Checking the next step" },
-  kyc: { title: "Opening the identity check" },
-  waiting: {
-    title: "The provider is checking your details",
-    body: "This can take some minutes. You can keep this screen open.",
-  },
-  price: { title: "Checking the price" },
-  ordering: { title: "Starting the payment", body: "Do not close this screen." },
-  tracking: { title: "Waiting for the payment" },
-};
-const wait = computed(() => (screen.value === null ? undefined : WAITS[screen.value.name]));
+/** The screens with a call in progress and nothing for the buyer to do. */
+const LOADING = new Set(["checking", "kyc", "unusable", "price", "ordering", "tracking"]);
+/** A provider's page comes next: the identity check, or the card form. */
+const pageNext = computed(() => {
+  const name = screen.value?.name;
+  return name === "kyc" || (name === "ordering" && props.method === "card");
+});
 
 function close() {
   props.checkout.close();
@@ -65,11 +61,7 @@ function close() {
       :error="error"
       @accept="checkout.acceptTerms"
     />
-    <HeadlessKycScreen
-      v-else-if="screen.name === 'kyc' && kycUrl !== null"
-      :url="kycUrl"
-      @done="checkout.dispatch({ type: 'submitted' })"
-    />
+    <HeadlessKycScreen v-else-if="screen.name === 'kyc' && kycUrl !== null" :url="kycUrl" />
     <HeadlessBlockedScreen
       v-else-if="screen.name === 'blocked'"
       :reason="screen.reason"
@@ -101,6 +93,7 @@ function close() {
       @paid="checkout.dispatch({ type: 'bank-paid' })"
       @leave="close"
     />
-    <HeadlessWaitScreen v-else-if="wait" :title="wait.title" :body="wait.body" />
+    <HeadlessReviewScreen v-else-if="screen.name === 'waiting'" />
+    <HeadlessSkeleton v-else-if="LOADING.has(screen.name)" :page="pageNext" />
   </template>
 </template>
