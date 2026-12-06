@@ -5,6 +5,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createPinia, setActivePinia } from "pinia";
 import { MeldAssetsUnavailable } from "@getsome/core";
+import { MeldProvidersRefusedError } from "@getsome/meld";
 import { isExpected } from "../lib/telemetry/catalogue";
 import { useSessionStore } from "../app/stores/session";
 import * as supported from "../lib/supported";
@@ -115,6 +116,17 @@ describe("session store: quote failures in a row", () => {
     // A new amount clears it.
     store.setAmount("200");
     expect(store.quoteAmountRejected).toBe(false);
+  });
+
+  it("offers no retry when every provider of the quote refused the buyer", async () => {
+    fault.error = new MeldProvidersRefusedError(["BANXA"]);
+    const store = useSessionStore();
+    store.setMethod("card");
+    store.setAmount("100");
+    await store.fetchMeldQuote();
+    expect(store.meldMethodUnavailable).toBe(true);
+    expect(store.quoteError).toBeNull();
+    expect(store.quoteFailures).toBe(0);
   });
 
   it("keeps any other refusal on the generic retry screen", async () => {
