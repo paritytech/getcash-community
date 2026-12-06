@@ -18,15 +18,26 @@ export interface EphemeralKeypair {
   signer: PolkadotSigner;
 }
 
-/** Derives the ephemeral sr25519 keypair from exactly 32 bytes of entropy. */
-export function deriveKeypair(entropy: Uint8Array): EphemeralKeypair {
+/** A public key and the raw sr25519 signing function of its secret. */
+export interface RawKey {
+  publicKey: Uint8Array;
+  sign(message: Uint8Array): Uint8Array;
+}
+
+/** The sr25519 key of exactly 32 bytes of entropy. */
+export function deriveRawKey(entropy: Uint8Array): RawKey {
   if (entropy.length !== 32) {
     throw new Error(
-      `deriveKeypair: entropy must be exactly 32 bytes, got ${entropy.length}. ` +
+      `deriveRawKey: entropy must be exactly 32 bytes, got ${entropy.length}. ` +
         "A wrong-length seed would derive a different (unrecoverable) account.",
     );
   }
-  return rootKeypair(entropy);
+  return rootKey(entropy);
+}
+
+/** Derives the ephemeral sr25519 keypair from exactly 32 bytes of entropy. */
+export function deriveKeypair(entropy: Uint8Array): EphemeralKeypair {
+  return toKeypair(deriveRawKey(entropy));
 }
 
 /**
@@ -37,13 +48,14 @@ export function deriveSeedKeypair(entropy: Uint8Array): EphemeralKeypair {
   if (entropy.length !== 16 && entropy.length !== 32) {
     throw new Error(`deriveSeedKeypair: entropy must be 16 or 32 bytes, got ${entropy.length}`);
   }
-  return rootKeypair(entropy);
+  return toKeypair(rootKey(entropy));
 }
 
-function rootKeypair(entropy: Uint8Array): EphemeralKeypair {
-  const miniSecret = entropyToMiniSecret(entropy);
-  const derive = sr25519CreateDerive(miniSecret);
-  const { publicKey, sign } = derive("");
+function rootKey(entropy: Uint8Array): RawKey {
+  return sr25519CreateDerive(entropyToMiniSecret(entropy))("");
+}
+
+function toKeypair({ publicKey, sign }: RawKey): EphemeralKeypair {
   const address = AccountId(ASSET_HUB_SS58_PREFIX).dec(publicKey);
   const signer = getPolkadotSigner(publicKey, "Sr25519", sign);
   return { address, publicKey, signer };

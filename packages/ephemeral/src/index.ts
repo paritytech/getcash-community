@@ -9,5 +9,7 @@ export {
   walletSeedHex,
 } from "./derive";
 export type { EphemeralKeypair, EphemeralKeypairWithSecret } from "./derive";
+export { CUSTOMER_KEY_LABEL, deriveCustomerKey } from "./customer";
+export type { CustomerKey } from "./customer";
 export { createEphemeral } from "./ephemeral";
 export type { CreatedEphemeral } from "./ephemeral";
