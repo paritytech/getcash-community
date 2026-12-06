@@ -15,33 +15,11 @@ import {
   type CheckoutEvent,
   type CheckoutScreen,
   type CustomerProfile,
-  type HeadlessClient,
   type HeadlessOption,
   type HeadlessOrder,
 } from "@getsome/meld";
+import type { CheckoutPorts } from "./headless-ports";
 import { asName } from "./top-up-projection";
-
-export interface CheckoutPorts {
-  readonly api: Pick<HeadlessClient, "saveCustomer" | "getReadiness" | "acceptTerms" | "startKyc">;
-  /** The quote on screen: its option and the amount the buyer pays. Null when there is none. */
-  quote(): { readonly option: HeadlessOption; readonly charge: string } | null;
-  requote(): Promise<void>;
-  /** Places the order of the quote on screen. A repeat sends the same call. */
-  order(): Promise<HeadlessOrder>;
-  /** The order of a request the buyer left. Null when it can no longer be paid here. */
-  resume(): Promise<HeadlessOrder | null>;
-  /** Leaves a provider out of the next quotes. */
-  exclude(provider: string): void;
-  /** Gives up the burner of the quote on screen: an order exists for it that cannot be opened. */
-  skipBurner(): Promise<void>;
-  /** Withdraws the request on screen. False when a payment can be on its way. */
-  cancel(): Promise<boolean>;
-  /** Stamps the request as paid by the buyer, which hands it to tracking. */
-  markPaid(): Promise<void>;
-  /** The buyer left an open request. */
-  left(): void;
-  wait?(ms: number): Promise<void>;
-}
 
 const QUICK_READ_MS = 1_500;
 const SLOW_READ_MS = 4_000;
@@ -53,6 +31,8 @@ const FRESH_QUOTE_MS = 30_000;
 
 const POLLED = new Set<CheckoutScreen["name"]>(["checking", "kyc", "waiting"]);
 const NO_MONEY = "No money was taken.";
+/** Requirement HOST-12: the Host gave no network permission for a provider's domains. */
+const NO_PERMISSION = `This app has no permission to open the provider's page. ${NO_MONEY} (HOST-12)`;
 
 const messageOf = (error: unknown): string =>
   refusalOf(error) !== undefined && error instanceof Error
@@ -80,6 +60,10 @@ export function createHeadlessCheckout(ports: CheckoutPorts) {
   let pollingRun = -1;
   let agreed = "";
   let quotedAt = 0;
+
+  /** False also when there is no answer: a provider's page is not opened without permission. */
+  const permitted = (target: Parameters<CheckoutPorts["permit"]>[0]): Promise<boolean> =>
+    ports.permit(target).catch(() => false);
 
   function close(why: string | null = null): void {
     run += 1;
@@ -157,9 +141,13 @@ export function createHeadlessCheckout(ports: CheckoutPorts) {
     if (option.value === null) return;
     try {
       const start = await ports.api.startKyc(option.value.provider);
-      if (id !== run || checkout.value?.screen.name !== "kyc") return;
-      if (start.outcome === "page") kycUrl.value = start.url;
-      else dispatch({ type: "submitted" });
+      const open = () => id === run && checkout.value?.screen.name === "kyc";
+      if (!open()) return;
+      if (start.outcome !== "page") return dispatch({ type: "submitted" });
+      const allowed = await permitted({ page: start.url });
+      if (!open()) return;
+      if (allowed) kycUrl.value = start.url;
+      else close(NO_PERMISSION);
     } catch (e) {
       if (id === run) fail(e);
     }
@@ -201,6 +189,11 @@ export function createHeadlessCheckout(ports: CheckoutPorts) {
 
   /** `resumed`: the request is open already. Its order is read again and nothing else is offered. */
   async function placeOrder(id: number, resumed: boolean): Promise<void> {
+    // Asked before the order call, so a refusal leaves no order behind.
+    const provider = option.value?.provider;
+    if (provider === undefined || !(await permitted({ form: provider }))) {
+      return id === run ? close(NO_PERMISSION) : undefined;
+    }
     for (let attempt = 0; id === run; attempt += 1) {
       try {
         const placed = await (resumed ? ports.resume() : ports.order());

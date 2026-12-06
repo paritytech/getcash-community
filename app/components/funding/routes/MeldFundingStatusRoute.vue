@@ -178,6 +178,15 @@ onUnmounted(() => {
       </p>
     </div>
 
+    <!-- The checkout closed: the request stays open and its payment was not opened here. -->
+    <div
+      v-else-if="headless && checkout.notice.value"
+      class="flex flex-1 flex-col items-center pt-16 text-center"
+    >
+      <h1 class="text-heading-l text-fg-primary">Payment not opened</h1>
+      <p class="mt-2 text-body-m text-fg-secondary">{{ checkout.notice.value }}</p>
+    </div>
+
     <HeadlessFundingRoute
       v-else-if="headless"
       :checkout="checkout"

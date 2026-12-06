@@ -1,7 +1,7 @@
 import { checkoutReducer, startCheckout, type Checkout, type CheckoutEvent } from "@getsome/meld";
 import type { MeldEventHandlers } from "@meldcrypto/sdk";
 import { describe, expect, it, vi } from "vitest";
-import { openCardForm, type CardFormSdk } from "./meld-sdk";
+import { cardFormOrigins, openCardForm, type CardFormSdk } from "./meld-sdk";
 
 const ORDER = {
   id: "order-1",
@@ -129,4 +129,26 @@ describe("the card form", () => {
     await Promise.resolve();
     expect(mount).not.toHaveBeenCalled();
   });
+});
+
+it("lists the origins of a provider's card form for the configured environment", async () => {
+  const configure = vi.fn();
+  const requiredCsp = vi.fn(() => ({
+    frameSrc: ["https://sdk.primer.io"],
+    scriptSrc: ["https://cdn.jsdelivr.net"],
+    connectSrc: ["https://api.meld.io"],
+    imgSrc: [],
+    iframeAllow: ["camera"],
+  }));
+  const origins = await cardFormOrigins("BANXA", "production", async () => ({
+    configure,
+    requiredCsp,
+  }));
+  expect(configure).toHaveBeenCalledWith({ environment: "production" });
+  expect(requiredCsp).toHaveBeenCalledWith(["BANXA"]);
+  expect(origins).toEqual([
+    "https://sdk.primer.io",
+    "https://cdn.jsdelivr.net",
+    "https://api.meld.io",
+  ]);
 });

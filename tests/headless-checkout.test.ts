@@ -23,7 +23,12 @@ type Script = Parameters<typeof fakeHeadlessClient>[0];
 /** A checkout over the fake client. `requoted` is the quote the price check gets. */
 function setup(
   script: Script,
-  opts: { requoted?: Quote; cancels?: boolean; resumes?: HeadlessOrder | null | Error } = {},
+  opts: {
+    requoted?: Quote;
+    cancels?: boolean;
+    resumes?: HeadlessOrder | null | Error;
+    permits?: boolean;
+  } = {},
 ) {
   const api = fakeHeadlessClient(script);
   let quote: Quote = { option: BANXA, charge: "50" };
@@ -44,6 +49,7 @@ function setup(
       if (opts.resumes instanceof Error) throw opts.resumes;
       return opts.resumes ?? null;
     }),
+    permit: vi.fn(async () => opts.permits ?? true),
     exclude: vi.fn(),
     skipBurner: vi.fn(async () => {}),
     cancel: vi.fn(async () => opts.cancels ?? true),
@@ -204,6 +210,24 @@ describe("the headless checkout", () => {
     expect(ports.order).not.toHaveBeenCalled();
     expect(ports.skipBurner).not.toHaveBeenCalled();
     expect(ports.requote).not.toHaveBeenCalled();
+  });
+
+  it("places no order when the Host refuses the card form's domains", async () => {
+    const { api, ports, checkout, screen } = setup({ readiness: ["ready"] }, { permits: false });
+    await checkout.begin();
+    await vi.waitFor(() => expect(checkout.notice.value).toContain("HOST-12"));
+    expect(ports.permit).toHaveBeenCalledWith({ form: "BANXA" });
+    expect(screen()).toBe("quote");
+    expect(api.orderRequests).toEqual([]);
+  });
+
+  it("does not open the identity check page when the Host refuses its domain", async () => {
+    const { ports, checkout, screen } = setup({ readiness: ["kyc"] }, { permits: false });
+    await checkout.begin();
+    await vi.waitFor(() => expect(checkout.notice.value).toContain("HOST-12"));
+    expect(ports.permit).toHaveBeenCalledWith({ page: expect.stringMatching(/^https:/) });
+    expect(checkout.kycUrl.value).toBeNull();
+    expect(screen()).toBe("quote");
   });
 
   it("drops the order and the identity check page when it closes", async () => {

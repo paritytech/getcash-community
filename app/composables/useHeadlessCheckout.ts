@@ -5,6 +5,9 @@ import { createHeadlessCheckout, type HeadlessCheckout } from "../funding/headle
 import { useRequestsStore } from "../stores/requests";
 import { useSessionStore } from "../stores/session";
 import { headlessClient } from "~~/lib/meld-customer";
+import { requestDomains, screenDomains } from "~~/lib/meld-domains";
+import { meldEnvironment } from "~~/lib/meld-integration";
+import { cardFormOrigins } from "~~/lib/meld-sdk";
 
 /** `left` runs when the buyer leaves a request that stays open. */
 export function useHeadlessCheckout(left: () => void): HeadlessCheckout {
@@ -31,6 +34,13 @@ export function useHeadlessCheckout(left: () => void): HeadlessCheckout {
       return order;
     },
     resume: () => session.resumeMeldOrder(),
+    async permit(target) {
+      if ("page" in target) return requestDomains("kyc", screenDomains([target.page]));
+      // A bank transfer opens no provider page.
+      if (session.method !== "card") return true;
+      const origins = await cardFormOrigins(target.form, meldEnvironment());
+      return requestDomains("card", screenDomains(origins));
+    },
     exclude: (provider) => session.excludeMeldProvider(provider),
     skipBurner: () => session.skipMeldBurner(),
     cancel: () => session.cancelTopUp(),
