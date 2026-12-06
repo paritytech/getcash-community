@@ -45,6 +45,7 @@ export {
   type CustomerKeyLike,
 } from "./headless/customer-fetch";
 export { documentLabel, identityFields, readProfile } from "./headless/forms";
+export { BANK_REFERENCE, bankLines, chargeOf, type BankLine } from "./headless/payment";
 export { sameReadiness, screenOf, type ReadinessScreen } from "./headless/readiness";
 export {
   PROFILE_FIELDS,

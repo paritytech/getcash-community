@@ -1,6 +1,8 @@
 // A quote line's fees, from either shape Meld sends: four flat fields, or, from Meld-Version
 // 2026-11-01, a `fees` object of typed items.
 
+import { addDecimals, DECIMAL } from "./decimal";
+
 export interface QuoteFees {
   /** The fees taken out of `sourceAmount`. */
   readonly totalFee?: string;
@@ -19,18 +21,6 @@ const COMPONENT_OF: Readonly<Record<string, Component>> = {
   NETWORK: "networkFee",
   PARTNER: "partnerFee",
 };
-
-const DECIMAL = /^\d+(\.\d+)?$/;
-
-/** The sum of two non-negative decimal texts, exact. */
-function addDecimals(a: string, b: string): string {
-  const fraction = (text: string) => text.split(".")[1] ?? "";
-  const scale = Math.max(fraction(a).length, fraction(b).length);
-  const units = (text: string) =>
-    BigInt((text.split(".")[0] ?? "0") + fraction(text).padEnd(scale, "0"));
-  const sum = (units(a) + units(b)).toString().padStart(scale + 1, "0");
-  return scale === 0 ? sum : `${sum.slice(0, -scale)}.${sum.slice(-scale)}`;
-}
 
 const text = (value: unknown): string | undefined => (value == null ? undefined : String(value));
 
