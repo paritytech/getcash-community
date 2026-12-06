@@ -669,7 +669,7 @@ function newMockRoot(): Uint8Array {
 }
 
 /** 32-byte seed from a label and a random root kept in this browser, for mock mode. */
-function mockEntropy(): EntropyPort {
+export function mockEntropy(): EntropyPort {
   mockRoot ??= storedMockRoot() ?? newMockRoot();
   const key = mockRoot;
   return {

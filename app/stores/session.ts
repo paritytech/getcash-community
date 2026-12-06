@@ -1104,6 +1104,7 @@ export const useSessionStore = defineStore("session", () => {
         }
         mock.value = world;
         quoted.value = meldQuotedView(quote.raw as MeldQuoteRaw, world.fundingSizing);
+        meldOption.value = optionOf(quote.raw as MeldQuoteRaw);
         quoteFailures.value = 0;
         return;
       }

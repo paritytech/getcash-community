@@ -23,8 +23,13 @@ export const MELD_INTEGRATION = integrationOf(
   import.meta.env.VITE_MELD_INTEGRATION as string | undefined,
 );
 
-/** The customer key comes from the Host's entropy, so a headless buy needs a Host. */
-export const isHeadlessBuy = (): boolean => MELD_INTEGRATION === "headless" && isHosted();
+/**
+ * A published build takes a headless buy only in a Host: outside one, the burner belongs to the
+ * mock world and nothing collects what a provider sends to it. The dev server also takes it in the
+ * mock world, to run the checkout against a sandbox adapter.
+ */
+export const isHeadlessBuy = (): boolean =>
+  MELD_INTEGRATION === "headless" && (isHosted() || import.meta.env.DEV);
 
 export const meldEnvironment = (): MeldEnvironment =>
   environmentOf(import.meta.env.VITE_MELD_ENVIRONMENT as string | undefined);
