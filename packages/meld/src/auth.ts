@@ -50,22 +50,29 @@ const isFresh = (value: unknown): value is Credential =>
   typeof (value as Credential).expiresAtMs === "number" &&
   (value as Credential).expiresAtMs - RENEW_BEFORE_EXPIRY_MS > Date.now();
 
-const fromBase64Url = (text: string) =>
+export const fromBase64Url = (text: string) =>
   Uint8Array.from(atob(text.replace(/-/g, "+").replace(/_/g, "/")), (c) => c.charCodeAt(0));
-const toBase64Url = (bytes: Uint8Array) =>
+export const toBase64Url = (bytes: Uint8Array) =>
   btoa(String.fromCharCode(...bytes))
     .replace(/\+/g, "-")
     .replace(/\//g, "_")
     .replace(/=+$/, "");
 
-function withHeader(init: RequestInit | undefined, name: string, value: string): RequestInit {
+export function withHeader(
+  init: RequestInit | undefined,
+  name: string,
+  value: string,
+): RequestInit {
   const headers = new Headers(init?.headers);
   headers.set(name, value);
   return { ...init, headers };
 }
 
 /** `work`, or the signal's reason once it aborts. `work` itself carries on. */
-function untilAborted<T>(work: Promise<T>, signal: AbortSignal | null | undefined): Promise<T> {
+export function untilAborted<T>(
+  work: Promise<T>,
+  signal: AbortSignal | null | undefined,
+): Promise<T> {
   if (!signal) return work;
   return new Promise<T>((resolve, reject) => {
     const abort = () => reject(signal.reason);
@@ -73,6 +80,16 @@ function untilAborted<T>(work: Promise<T>, signal: AbortSignal | null | undefine
     if (signal.aborted) abort();
     else signal.addEventListener("abort", abort, { once: true });
   });
+}
+
+/** True for a 401 about the customer token. A new personhood token does not cure it. */
+export async function isCustomerRefusal(res: Response): Promise<boolean> {
+  if (res.status !== 401) return false;
+  const body = (await res
+    .clone()
+    .json()
+    .catch(() => undefined)) as { error?: { value?: { code?: unknown } } } | undefined;
+  return body?.error?.value?.code === "CUSTOMER_UNAUTHORIZED";
 }
 
 /** For an adapter in `insecure_dev` mode, which trusts the product id header. */
@@ -164,7 +181,7 @@ export function personhoodAdapterFetch(config: PersonhoodFetchConfig): typeof fe
       const used = await untilAborted(credential(), init?.signal);
       if (used instanceof Response) return used;
       const res = await doFetch(input, withHeader(init, "authorization", `Bearer ${used.token}`));
-      if (res.status !== 401 || attempt > 0) return res;
+      if (res.status !== 401 || attempt > 0 || (await isCustomerRefusal(res))) return res;
       refused = used.token;
       if (held === used) held = undefined;
     }

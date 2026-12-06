@@ -126,6 +126,28 @@ describe("personhoodAdapterFetch", () => {
     ]);
   });
 
+  it("keeps its token when the 401 is about the customer token", async () => {
+    const refusal = { error: { tag: "Other", value: { code: "CUSTOMER_UNAUTHORIZED" } } };
+    const calls: string[] = [];
+    const authed = personhoodAdapterFetch({
+      baseUrl: BASE,
+      productId: "getcash.paseo",
+      prove: async () => ({ proof: new Uint8Array([1]), ringIndex: 1 }),
+      fetchImpl: (async (input: string | URL | Request) => {
+        const path = String(input).slice(BASE.length);
+        calls.push(path);
+        if (path === "/api/v1/auth/challenge") return json(200, { challenge: CHALLENGE_TEXT });
+        if (path === "/api/v1/auth/redeem") {
+          return json(200, { token: "t1", expiresAtMs: Date.now() + 300_000 });
+        }
+        return json(401, refusal);
+      }) as typeof fetch,
+    });
+
+    expect(await (await authed(`${BASE}/order`)).json()).toEqual(refusal);
+    expect(calls).toEqual(["/api/v1/auth/challenge", "/api/v1/auth/redeem", "/order"]);
+  });
+
   it("reuses the token another runtime stored", async () => {
     const { storage } = memoryStorage();
     const { authed, runtime, calls } = adapter({}, storage);

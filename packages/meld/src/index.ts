@@ -27,6 +27,23 @@ export {
   personhoodAdapterFetch,
   type PersonhoodFetchConfig,
 } from "./auth";
+export { createHeadlessClient, type HeadlessClient } from "./headless/client";
+export {
+  customerAdapterFetch,
+  type CustomerFetchConfig,
+  type CustomerKeyLike,
+} from "./headless/customer-fetch";
+export {
+  PROFILE_FIELDS,
+  type CustomerProfile,
+  type HeadlessOption,
+  type HeadlessOrder,
+  type HeadlessOrderRequest,
+  type KycStart,
+  type ProfileField,
+  type Readiness,
+  type TermsDocument,
+} from "./headless/types";
 export { formatBaseUnits, parseBaseUnits, toBaseUnits, type MeldToken } from "./units";
 export { ensureMeldAssets } from "./assets";
 export {
