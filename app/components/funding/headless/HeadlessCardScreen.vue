@@ -38,12 +38,11 @@ useThemeChange(() => {
 
 <template>
   <ScreenFrame>
-    <!-- The side padding is room for the ring of a field: the scroll box cuts what leaves it. -->
-    <div class="relative -mx-0.5 flex min-h-0 flex-1 flex-col overflow-y-auto px-0.5">
+    <div class="relative flex min-h-0 flex-1 flex-col overflow-y-auto">
       <div ref="host" class="card-form min-h-0 flex-1" />
       <div
         v-if="!ready"
-        class="absolute inset-x-0.5 inset-y-0 animate-pulse rounded-container bg-action-disabled"
+        class="absolute inset-0 animate-pulse rounded-container bg-action-disabled"
         aria-hidden="true"
       />
     </div>
@@ -104,8 +103,9 @@ useThemeChange(() => {
   --primer-color-red-500: var(--stroke-error);
   --primer-color-red-900: var(--bg-status-error-hover);
 
-  /* A field is 48px high: one text line and the padding. The button is a pill of that height. */
-  --primer-width-default: 0;
+  /* A field is 48px high: a text line, the padding and a clear border. The focus and error rings
+   * take the place of that border: a ring outside the field is cut by the scroll box. */
+  --primer-width-default: 2;
   --primer-width-focus: 2;
   --primer-width-error: 2;
   --primer-radius-xsmall: var(--scale-radius-extra-tiny);
@@ -132,7 +132,7 @@ useThemeChange(() => {
   --primer-typography-title-large-letter-spacing: 0;
   --primer-typography-body-large-font: var(--font-sans);
   --primer-typography-body-large-size: var(--scale-font-size-16);
-  --primer-typography-body-large-line-height: var(--scale-line-height-24);
+  --primer-typography-body-large-line-height: var(--scale-line-height-20);
   --primer-typography-body-large-weight: var(--scale-font-weight-regular);
   --primer-typography-body-large-letter-spacing: 0;
   --primer-typography-body-medium-font: var(--font-sans);
