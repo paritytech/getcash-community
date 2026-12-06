@@ -27,12 +27,24 @@ export {
   personhoodAdapterFetch,
   type PersonhoodFetchConfig,
 } from "./auth";
+export {
+  checkoutReducer,
+  isBelowLine,
+  orderFailureOf,
+  startCheckout,
+  takesReadiness,
+  type Checkout,
+  type CheckoutEvent,
+  type CheckoutScreen,
+  type OrderFailure,
+} from "./headless/checkout";
 export { createHeadlessClient, type HeadlessClient } from "./headless/client";
 export {
   customerAdapterFetch,
   type CustomerFetchConfig,
   type CustomerKeyLike,
 } from "./headless/customer-fetch";
+export { sameReadiness, screenOf, type ReadinessScreen } from "./headless/readiness";
 export {
   PROFILE_FIELDS,
   type CustomerProfile,
