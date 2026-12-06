@@ -28,7 +28,12 @@ export interface TermsDocument {
 /** The one thing between the buyer and an order, for one option. */
 export type Readiness =
   | { readonly state: "ready" | "kyc" | "waiting" | "unavailable" }
-  | { readonly state: "terms"; readonly documents: readonly TermsDocument[] }
+  /** `fields`: customer fields the provider also misses, to collect on the same page. */
+  | {
+      readonly state: "terms";
+      readonly documents: readonly TermsDocument[];
+      readonly fields?: readonly ProfileField[];
+    }
   | { readonly state: "details"; readonly fields: readonly ProfileField[] }
   /** Final for this customer. `reason` is the provider's: show it, never store it. */
   | { readonly state: "rejected"; readonly reason?: string };
@@ -85,6 +90,14 @@ function documentOf(raw: unknown): TermsDocument {
   return { code: raw.code, ...(url === undefined ? {} : { url }) };
 }
 
+/** The profile fields named. A field this app has no input for is a failure. */
+function fieldsOf(raw: unknown): readonly ProfileField[] {
+  const fields = Array.isArray(raw) ? raw : [];
+  const known = fields.filter((f): f is ProfileField => PROFILE_FIELDS.includes(f));
+  if (known.length !== fields.length) malformed("missing details");
+  return known;
+}
+
 export function readReadiness(data: Json): Readiness {
   const raw = data.readiness;
   if (!isObject(raw)) malformed("readiness");
@@ -94,14 +107,19 @@ export function readReadiness(data: Json): Readiness {
     case "waiting":
     case "unavailable":
       return { state: raw.state };
-    case "terms":
+    case "terms": {
       if (!Array.isArray(raw.documents) || raw.documents.length === 0) malformed("terms");
-      return { state: "terms", documents: raw.documents.map(documentOf) };
+      const fields = fieldsOf(raw.fields);
+      return {
+        state: "terms",
+        documents: raw.documents.map(documentOf),
+        ...(fields.length === 0 ? {} : { fields }),
+      };
+    }
     case "details": {
-      const fields = Array.isArray(raw.fields) ? raw.fields : [];
-      const known = fields.filter((f): f is ProfileField => PROFILE_FIELDS.includes(f));
-      if (known.length === 0 || known.length !== fields.length) malformed("missing details");
-      return { state: "details", fields: known };
+      const fields = fieldsOf(raw.fields);
+      if (fields.length === 0) malformed("missing details");
+      return { state: "details", fields };
     }
     case "rejected":
       return { state: "rejected", ...withReason(raw.reason) };

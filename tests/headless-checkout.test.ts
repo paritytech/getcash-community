@@ -114,6 +114,21 @@ describe("the headless checkout", () => {
     );
   });
 
+  it("sends the fields of the terms page to the customer before the acceptance", async () => {
+    let step: Readiness["state"] = "terms";
+    const { api, checkout, until } = setup({ readiness: () => FAKE_READINESS[step] });
+    await checkout.begin();
+    await until("terms");
+    step = "kyc";
+    await checkout.acceptTerms({ email: "ada@example.test" });
+    await until("kyc");
+    expect(api.calls.filter((call) => /^(customer|terms)/.test(call))).toEqual([
+      "customer:",
+      "customer:email",
+      "terms:BANXA:TERMS_OF_SERVICE",
+    ]);
+  });
+
   it("asks the buyer to confirm a price that moved", async () => {
     const { ports, checkout, until } = setup(
       { readiness: ["ready"] },

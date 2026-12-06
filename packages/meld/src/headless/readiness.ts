@@ -6,7 +6,11 @@ import type { ProfileField, Readiness, TermsDocument } from "./types";
 /** The screens before the order. */
 export type ReadinessScreen =
   | { readonly name: "identity"; readonly fields: readonly ProfileField[] }
-  | { readonly name: "terms"; readonly documents: readonly TermsDocument[] }
+  | {
+      readonly name: "terms";
+      readonly documents: readonly TermsDocument[];
+      readonly fields: readonly ProfileField[];
+    }
   /** The identity check page. */
   | { readonly name: "kyc" }
   /** A review is in progress. Nothing for the buyer to do. */
@@ -25,7 +29,7 @@ export function screenOf(readiness: Readiness): ReadinessScreen {
     case "details":
       return { name: "identity", fields: readiness.fields };
     case "terms":
-      return { name: "terms", documents: readiness.documents };
+      return { name: "terms", documents: readiness.documents, fields: readiness.fields ?? [] };
     case "rejected":
       return {
         name: "blocked",
@@ -43,7 +47,7 @@ export function sameReadiness(a: Readiness, b: Readiness): boolean {
   if (a.state !== b.state) return false;
   const content = (r: Readiness) =>
     r.state === "terms"
-      ? r.documents.map((d) => d.code)
+      ? [...r.documents.map((d) => d.code), ...(r.fields ?? [])]
       : r.state === "details"
         ? r.fields
         : r.state === "rejected"

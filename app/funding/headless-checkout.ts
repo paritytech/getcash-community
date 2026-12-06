@@ -260,12 +260,16 @@ export function createHeadlessCheckout(ports: CheckoutPorts) {
       }
     },
     submitIdentity: (profile: CustomerProfile) => send(() => ports.api.saveCustomer(profile)),
-    acceptTerms(): Promise<void> {
+    /** `profile`: the fields the terms page collected. They go to the customer first. */
+    acceptTerms(profile: CustomerProfile = {}): Promise<void> {
       const screen = checkout.value?.screen;
       const provider = option.value?.provider;
       if (screen?.name !== "terms" || provider === undefined) return Promise.resolve();
       const codes = screen.documents.map((document) => document.code);
-      return send(() => ports.api.acceptTerms(provider, codes));
+      return send(async () => {
+        if (Object.keys(profile).length > 0) await ports.api.saveCustomer(profile);
+        await ports.api.acceptTerms(provider, codes);
+      });
     },
     confirm(): void {
       if (charges.value !== null) agreed = charges.value.now;

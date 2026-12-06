@@ -57,6 +57,7 @@ function close() {
       v-else-if="screen.name === 'terms'"
       :provider="provider"
       :documents="screen.documents"
+      :fields="screen.fields"
       :busy="busy"
       :error="error"
       @accept="checkout.acceptTerms"

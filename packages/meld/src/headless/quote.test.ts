@@ -1,7 +1,13 @@
 import { describe, expect, it } from "vitest";
 import { TOKENS } from "@getsome/core";
 import { createMeldClient, type MeldClientLike, type MeldQuoteEntry } from "../client";
-import { computeMeldQuote, rankQuotes, type MeldQuoteContext, type MeldQuoteRaw } from "../quote";
+import {
+  computeMeldQuote,
+  MeldProvidersRefusedError,
+  rankQuotes,
+  type MeldQuoteContext,
+  type MeldQuoteRaw,
+} from "../quote";
 
 const REQUEST = {
   country: "DE",
@@ -102,6 +108,6 @@ describe("the next option", () => {
       expect(await chosen(refused)).toBe(next);
       refused.push(next);
     }
-    await expect(chosen(refused)).rejects.toThrow(/No Meld provider offers SEPA/);
+    await expect(chosen(refused)).rejects.toBeInstanceOf(MeldProvidersRefusedError);
   });
 });

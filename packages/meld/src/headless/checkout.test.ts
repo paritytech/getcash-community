@@ -208,6 +208,7 @@ describe("the headless checkout", () => {
     expect(checkoutReducer(flicker, { type: "readiness", read: more }).screen).toEqual({
       name: "terms",
       documents: more.documents,
+      fields: [],
     });
   });
 

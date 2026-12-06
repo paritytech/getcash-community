@@ -84,6 +84,14 @@ describe("the headless client's answers", () => {
       { state: "terms", documents: [terms, { code: "PRIVACY" }] },
     ],
     [
+      { state: "terms", documents: [terms], fields: ["email"] },
+      { state: "terms", documents: [terms], fields: ["email"] },
+    ],
+    [
+      { state: "terms", documents: [terms], fields: [] },
+      { state: "terms", documents: [terms] },
+    ],
+    [
       { state: "details", fields: ["email", "dateOfBirth"] },
       { state: "details", fields: ["email", "dateOfBirth"] },
     ],
@@ -101,6 +109,7 @@ describe("the headless client's answers", () => {
     [{ readiness: { state: "new-state" } }],
     [{ readiness: { state: "terms", documents: [] } }],
     [{ readiness: { state: "terms", documents: [{ url: terms.url }] } }],
+    [{ readiness: { state: "terms", documents: [terms], fields: ["phone"] } }],
     [{ readiness: { state: "details", fields: ["email", "phone"] } }],
     [{ readiness: { state: "details", fields: [] } }],
   ])("refuses readiness %j", async (body) => {
