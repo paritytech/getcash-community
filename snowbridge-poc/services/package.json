@@ -9,7 +9,11 @@
     "typecheck": "tsc --noEmit",
     "trigger": "tsx src/trigger/main.ts",
     "payout": "tsx src/payout/main.ts",
-    "user": "tsx src/user/cli.ts"
+    "user": "tsx src/user/cli.ts",
+    "near": "tsx src/near/cli.ts",
+    "near:sim": "tsx src/near/sim/main.ts",
+    "near:demo": "tsx test/near.demo.ts",
+    "near:stack": "tsx test/near.stack.ts"
   },
   "dependencies": {
     "@polkadot/api": "^16.5.6",

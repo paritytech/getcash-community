@@ -1,0 +1,54 @@
+{
+  "capturedAt": "2026-12-02T12:48:50.917Z",
+  "request": {
+    "dry": true,
+    "slippageTolerance": 100,
+    "depositType": "ORIGIN_CHAIN",
+    "destinationAsset": "nep141:eth-0xa0b86991c6218b36c1d19d4a2e9eb0ce3606eb48.omft.near",
+    "refundTo": "0x5bf8b7a445e539c45ae7b00fe283cc42e4b17730",
+    "refundType": "INTENTS",
+    "recipient": "0x5B38Da6a701c568545dCfcB03FcB875f56beddC4",
+    "recipientType": "DESTINATION_CHAIN",
+    "deadline": "2026-12-02T16:00:00.000Z",
+    "swapType": "EXACT_OUTPUT",
+    "originAsset": "nep141:sol-5ce3bf3a31af18be40ba30f721101b4341690186.omft.near",
+    "amount": "150000000"
+  },
+  "response": {
+    "quote": {
+      "amountIn": "151851276",
+      "amountInFormatted": "151.851276",
+      "amountInUsd": "151.776109618380",
+      "minAmountIn": "150332763",
+      "amountOut": "150000000",
+      "amountOutFormatted": "150.0",
+      "amountOutUsd": "149.925750000000",
+      "minAmountOut": "150000000",
+      "timeEstimate": 27,
+      "refundFee": "0",
+      "withdrawFee": "300000"
+    },
+    "quoteRequest": {
+      "dry": true,
+      "depositMode": "SIMPLE",
+      "swapType": "EXACT_OUTPUT",
+      "slippageTolerance": 100,
+      "originAsset": "nep141:sol-5ce3bf3a31af18be40ba30f721101b4341690186.omft.near",
+      "depositType": "ORIGIN_CHAIN",
+      "destinationAsset": "nep141:eth-0xa0b86991c6218b36c1d19d4a2e9eb0ce3606eb48.omft.near",
+      "amount": "150000000",
+      "refundTo": "0x5bf8b7a445e539c45ae7b00fe283cc42e4b17730",
+      "refundType": "INTENTS",
+      "recipient": "0x5B38Da6a701c568545dCfcB03FcB875f56beddC4",
+      "recipientType": "DESTINATION_CHAIN",
+      "deadline": "2026-12-02T16:00:00.000Z",
+      "confidentiality": "public",
+      "quoteWaitingTimeMs": 0,
+      "insured": false,
+      "appFees": []
+    },
+    "signature": "ed25519:ggNWteXDFn1PnuwMeuSitrEhniAmC28nqts9KiW3uJRgDsVkB3e9E6U8Hx4proAEumQ2qqB2CgQFjJBVBPZugd9",
+    "timestamp": "2026-12-02T12:48:50.553Z",
+    "correlationId": "f307dd6c-281e-4df0-ac0f-468dd8e9c5ad"
+  }
+}

@@ -2,6 +2,8 @@
 
 Three programs in one package: the trigger service (`pnpm trigger`), the payout service (`pnpm payout`) and the user stand-in CLI (`pnpm user`). `pnpm test` runs everything hermetically against a local anvil; `pnpm typecheck` checks the types.
 
+The NEAR leg (other chains into the forwarder through 1Click, with a local 1Click simulator) is described in [NEAR.md](NEAR.md).
+
 ## Keys and env files
 
 Each program reads its own env file and takes only its own variables from it, so a secret in one file never lands in another process.
