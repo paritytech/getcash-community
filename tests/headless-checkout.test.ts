@@ -8,6 +8,7 @@ import {
 } from "@getsome/testing";
 import { AdapterRefusal } from "../packages/meld/src/http";
 import { createHeadlessCheckout } from "../app/funding/headless-checkout";
+import { KYC_HIDDEN_MS } from "../app/funding/headless-kyc";
 
 const BANXA: HeadlessOption = {
   provider: "BANXA",
@@ -28,6 +29,8 @@ function setup(
     cancels?: boolean;
     resumes?: HeadlessOrder | null | Error;
     permits?: boolean;
+    /** Ends the time a hidden identity page stays hidden. */
+    shown?: Promise<void>;
   } = {},
 ) {
   const api = fakeHeadlessClient(script);
@@ -55,7 +58,9 @@ function setup(
     cancel: vi.fn(async () => opts.cancels ?? true),
     markPaid: vi.fn(async () => {}),
     left: vi.fn(),
-    wait: () => new Promise<void>((done) => setTimeout(done, 0)),
+    wait: (ms: number) =>
+      (ms === KYC_HIDDEN_MS ? opts.shown : undefined) ??
+      new Promise<void>((done) => setTimeout(done, 0)),
   };
   const checkout = createHeadlessCheckout(ports);
   const screen = () => checkout.checkout.value?.screen.name ?? "quote";
@@ -112,6 +117,26 @@ describe("the headless checkout", () => {
         "kyc:BANXA",
       ]),
     );
+  });
+
+  it("hides the identity page that only adds a provider's data, until its time is over", async () => {
+    let read: Readiness = FAKE_READINESS.kyc;
+    let show = () => {};
+    const shown = new Promise<void>((done) => (show = done));
+    const { api, checkout, until } = setup({ readiness: () => read }, { shown });
+    await checkout.begin();
+    await until("kyc");
+    await vi.waitFor(() => expect(checkout.kycUrl.value).not.toBeNull());
+    expect(checkout.kycHidden.value).toBe(false);
+
+    read = { state: "kyc", purpose: "provider-data" };
+    await vi.waitFor(() => expect(checkout.kycHidden.value).toBe(true));
+    await vi.waitFor(() => expect(checkout.kycUrl.value).not.toBeNull());
+    expect(api.calls.filter((call) => call === "kyc:BANXA")).toHaveLength(2);
+
+    show();
+    await vi.waitFor(() => expect(checkout.kycHidden.value).toBe(false));
+    expect(checkout.kycUrl.value).not.toBeNull();
   });
 
   it("sends the fields of the terms page to the customer before the acceptance", async () => {

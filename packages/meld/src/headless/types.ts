@@ -25,9 +25,13 @@ export interface TermsDocument {
   readonly url?: string;
 }
 
+/** Why the identity page opens. `provider-data`: the check is done; the page adds data a provider misses. */
+export type KycPurpose = "verification" | "provider-data";
+
 /** The one thing between the buyer and an order, for one option. */
 export type Readiness =
-  | { readonly state: "ready" | "kyc" | "waiting" | "unavailable" }
+  | { readonly state: "ready" | "waiting" | "unavailable" }
+  | { readonly state: "kyc"; readonly purpose: KycPurpose }
   /** `fields`: customer fields the provider also misses, to collect on the same page. */
   | {
       readonly state: "terms";
@@ -103,10 +107,15 @@ export function readReadiness(data: Json): Readiness {
   if (!isObject(raw)) malformed("readiness");
   switch (raw.state) {
     case "ready":
-    case "kyc":
     case "waiting":
     case "unavailable":
       return { state: raw.state };
+    case "kyc":
+      // An answer with no purpose shows the page to the buyer.
+      return {
+        state: "kyc",
+        purpose: raw.purpose === "provider-data" ? "provider-data" : "verification",
+      };
     case "terms": {
       if (!Array.isArray(raw.documents) || raw.documents.length === 0) malformed("terms");
       const fields = fieldsOf(raw.fields);

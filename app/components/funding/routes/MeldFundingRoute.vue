@@ -234,7 +234,7 @@ onUnmounted(() => {
   <ScreenShell
     :title="paying ? '' : showingCurrency ? 'Choose payment country' : showingFees ? 'Fees' : title"
     :back="!requests.claiming && !session.resuming && !session.cancelling"
-    :edge="paying || checkoutScreen?.name === 'kyc'"
+    :edge="paying || (checkoutScreen?.name === 'kyc' && !checkout?.kycHidden.value)"
     @back="goBack"
   >
     <template

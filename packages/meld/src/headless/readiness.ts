@@ -1,7 +1,7 @@
 // Which screen a readiness read asks for, and the rule that a read counts only when the read
 // before it was equal: Meld's checklist can show a step in a wrong state for one read.
 
-import type { ProfileField, Readiness, TermsDocument } from "./types";
+import type { KycPurpose, ProfileField, Readiness, TermsDocument } from "./types";
 
 /** The screens before the order. */
 export type ReadinessScreen =
@@ -12,7 +12,7 @@ export type ReadinessScreen =
       readonly fields: readonly ProfileField[];
     }
   /** The identity check page. */
-  | { readonly name: "kyc" }
+  | { readonly name: "kyc"; readonly purpose: KycPurpose }
   /** A review is in progress. Nothing for the buyer to do. */
   | { readonly name: "waiting" }
   /** Final for this customer. `reason` is the provider's: show it, never store it. */
@@ -37,21 +37,29 @@ export function screenOf(readiness: Readiness): ReadinessScreen {
       };
     case "unavailable":
       return { name: "unusable" };
+    case "kyc":
+      return { name: "kyc", purpose: readiness.purpose };
+    case "waiting":
+      return { name: "waiting" };
+  }
+}
+
+function contentOf(readiness: Readiness): readonly string[] {
+  switch (readiness.state) {
+    case "terms":
+      return [...readiness.documents.map((d) => d.code), ...(readiness.fields ?? [])];
+    case "details":
+      return readiness.fields;
+    case "kyc":
+      return [readiness.purpose];
+    case "rejected":
+      return [readiness.reason ?? ""];
     default:
-      return { name: readiness.state };
+      return [];
   }
 }
 
 /** Equal when they ask for the same screen with the same content. */
 export function sameReadiness(a: Readiness, b: Readiness): boolean {
-  if (a.state !== b.state) return false;
-  const content = (r: Readiness) =>
-    r.state === "terms"
-      ? [...r.documents.map((d) => d.code), ...(r.fields ?? [])]
-      : r.state === "details"
-        ? r.fields
-        : r.state === "rejected"
-          ? [r.reason ?? ""]
-          : [];
-  return content(a).join("\n") === content(b).join("\n");
+  return a.state === b.state && contentOf(a).join("\n") === contentOf(b).join("\n");
 }

@@ -100,6 +100,11 @@ describe("the headless client's answers", () => {
       { state: "rejected", reason: "Document expired" },
     ],
     [{ state: "rejected" }, { state: "rejected" }],
+    [
+      { state: "kyc", purpose: "provider-data" },
+      { state: "kyc", purpose: "provider-data" },
+    ],
+    [{ state: "kyc" }, { state: "kyc", purpose: "verification" }],
   ])("reads readiness %j", async (readiness, expected) => {
     expect(await client(200, { readiness }).api.getReadiness(OPTION)).toEqual(expected);
   });

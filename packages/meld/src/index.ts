@@ -32,6 +32,7 @@ export {
   isBelowLine,
   orderFailureOf,
   startCheckout,
+  stepOf,
   takesReadiness,
   type Checkout,
   type CheckoutEvent,

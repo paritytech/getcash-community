@@ -66,8 +66,14 @@ export type CheckoutEvent =
 export const startCheckout = (): Checkout => ({ screen: { name: "checking" } });
 
 const READS = new Set(["checking", "identity", "terms", "kyc", "waiting"]);
+/** Screens with content: a read for the screen that shows can ask for other content. */
+const WITH_CONTENT = new Set(["identity", "terms", "kyc"]);
 const BEFORE_ORDER = new Set([...READS, "blocked", "unusable", "price", "confirm"]);
 const OPEN_REQUEST = new Set(["card", "bank", "tracking", "paused"]);
+
+/** A step has its own call. The identity page is one step for each purpose. */
+export const stepOf = (screen: CheckoutScreen): string =>
+  screen.name === "kyc" ? `kyc:${screen.purpose}` : screen.name;
 
 /** True while a readiness read can change the screen. */
 export const takesReadiness = (checkout: Checkout): boolean => READS.has(checkout.screen.name);
@@ -102,7 +108,7 @@ const to = (screen: CheckoutScreen): Checkout => ({ screen });
 function onReadiness(checkout: Checkout, read: Readiness): Checkout {
   if (!takesReadiness(checkout)) return checkout;
   const asked = screenOf(read);
-  if (asked.name === checkout.screen.name && asked.name !== "identity" && asked.name !== "terms") {
+  if (asked.name === checkout.screen.name && !WITH_CONTENT.has(asked.name)) {
     return to(checkout.screen);
   }
   const confirmed = checkout.unconfirmed !== undefined && sameReadiness(checkout.unconfirmed, read);

@@ -34,7 +34,7 @@ export const FAKE_BANK_ORDER: HeadlessOrder = {
 /** One answer for each readiness state. */
 export const FAKE_READINESS: Readonly<Record<Readiness["state"], Readiness>> = {
   ready: { state: "ready" },
-  kyc: { state: "kyc" },
+  kyc: { state: "kyc", purpose: "verification" },
   waiting: { state: "waiting" },
   unavailable: { state: "unavailable" },
   rejected: { state: "rejected" },

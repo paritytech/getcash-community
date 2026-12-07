@@ -13,19 +13,15 @@ import type { Readiness } from "./types";
 
 const TERMS: Readiness = { state: "terms", documents: [{ code: "TOS" }] };
 const DETAILS: Readiness = { state: "details", fields: ["email"] };
+const KYC: Readiness = { state: "kyc", purpose: "verification" };
+const KYC_DATA: Readiness = { state: "kyc", purpose: "provider-data" };
 
-/** Two equal reads: the rule for a readiness state to count. */
-const read = (r: Readiness | Readiness["state"]): CheckoutEvent[] => {
-  const event: CheckoutEvent = {
-    type: "readiness",
-    read: typeof r === "string" ? ({ state: r } as Readiness) : r,
-  };
-  return [event, event];
-};
-const once = (state: Readiness["state"]): CheckoutEvent => ({
+const once = (r: Readiness | "ready" | "waiting" | "unavailable"): CheckoutEvent => ({
   type: "readiness",
-  read: { state } as Readiness,
+  read: typeof r === "string" ? { state: r } : r,
 });
+/** Two equal reads: the rule for a readiness state to count. */
+const read = (r: Parameters<typeof once>[0]): CheckoutEvent[] => [once(r), once(r)];
 const e = (
   type: Exclude<
     CheckoutEvent["type"],
@@ -60,7 +56,7 @@ const ROUTES: [string, CheckoutEvent[], CheckoutScreen, Line][] = [
       e("submitted"),
       ...read(TERMS),
       e("submitted"),
-      ...read("kyc"),
+      ...read(KYC),
       e("submitted"),
       ...read("waiting"),
       ...read("ready"),
@@ -69,7 +65,18 @@ const ROUTES: [string, CheckoutEvent[], CheckoutScreen, Line][] = [
     "above",
   ],
   ["identity check in review: wait", read("waiting"), { name: "waiting" }, "above"],
-  ["identity check asked again", [...read("waiting"), ...read("kyc")], { name: "kyc" }, "above"],
+  [
+    "identity check asked again",
+    [...read("waiting"), ...read(KYC)],
+    { name: "kyc", purpose: "verification" },
+    "above",
+  ],
+  [
+    "identity check done with no review seen: the page for the provider's data",
+    [...read(KYC), once(KYC_DATA), once(KYC), ...read(KYC_DATA)],
+    { name: "kyc", purpose: "provider-data" },
+    "above",
+  ],
   [
     "identity check rejected for good",
     read({ state: "rejected", reason: "Expired" }),
@@ -90,7 +97,7 @@ const ROUTES: [string, CheckoutEvent[], CheckoutScreen, Line][] = [
   ],
   [
     "a step that shows for one read only",
-    [...read("waiting"), once("kyc"), once("waiting"), once("kyc")],
+    [...read("waiting"), once(KYC), once("waiting"), once(KYC)],
     { name: "waiting" },
     "above",
   ],
@@ -214,7 +221,7 @@ describe("the headless checkout", () => {
 
   it.each([
     ["an event for another screen", toBank, e("card-ready")],
-    ["a readiness read after the order", toBank, once("kyc")],
+    ["a readiness read after the order", toBank, once(KYC)],
     ["a funding status before the form is ready", toCard, funding("expired")],
     ["a second order answer", toBank, ordered("card")],
   ])("ignores %s", (_case, events, event) => {

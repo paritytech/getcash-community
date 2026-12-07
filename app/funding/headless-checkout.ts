@@ -11,6 +11,7 @@ import {
   orderFailureOf,
   refusalOf,
   startCheckout,
+  stepOf,
   type Checkout,
   type CheckoutEvent,
   type CheckoutScreen,
@@ -18,6 +19,7 @@ import {
   type HeadlessOption,
   type HeadlessOrder,
 } from "@getsome/meld";
+import { createKycPage } from "./headless-kyc";
 import type { CheckoutPorts } from "./headless-ports";
 import { asName } from "./top-up-projection";
 
@@ -46,7 +48,6 @@ export function createHeadlessCheckout(ports: CheckoutPorts) {
   const checkout = shallowRef<Checkout | null>(null);
   const option = shallowRef<HeadlessOption | null>(null);
   const order = shallowRef<HeadlessOrder | null>(null);
-  const kycUrl = shallowRef<string | null>(null);
   /** The charge now and the one the buyer agreed to, while the buyer confirms a new price. */
   const charges = shallowRef<{ readonly now: string; readonly before: string } | null>(null);
   const busy = ref(false);
@@ -64,12 +65,17 @@ export function createHeadlessCheckout(ports: CheckoutPorts) {
   /** False also when there is no answer: a provider's page is not opened without permission. */
   const permitted = (target: Parameters<CheckoutPorts["permit"]>[0]): Promise<boolean> =>
     ports.permit(target).catch(() => false);
+  const kyc = createKycPage({
+    start: (provider) => ports.api.startKyc(provider),
+    permit: (page) => permitted({ page }),
+    wait,
+  });
 
   function close(why: string | null = null): void {
     run += 1;
     checkout.value = null;
     order.value = null;
-    kycUrl.value = null;
+    kyc.reset();
     charges.value = null;
     error.value = null;
     notice.value = why;
@@ -80,16 +86,16 @@ export function createHeadlessCheckout(ports: CheckoutPorts) {
     if (before === null) return;
     const after = checkoutReducer(before, event);
     checkout.value = after;
-    if (after.screen.name !== before.screen.name) enter(after.screen);
+    if (stepOf(after.screen) !== stepOf(before.screen)) enter(after.screen);
   }
 
   function enter(screen: CheckoutScreen): void {
     error.value = null;
-    if (screen.name !== "kyc") kycUrl.value = null;
+    kyc.reset();
     if (POLLED.has(screen.name)) poll();
     switch (screen.name) {
       case "kyc":
-        return void openKyc(run);
+        return void openKyc(run, screen.purpose === "provider-data");
       case "unusable":
         return void nextOption();
       case "price":
@@ -137,17 +143,13 @@ export function createHeadlessCheckout(ports: CheckoutPorts) {
     else close(messageOf(e));
   }
 
-  async function openKyc(id: number): Promise<void> {
+  async function openKyc(id: number, hide: boolean): Promise<void> {
     if (option.value === null) return;
     try {
-      const start = await ports.api.startKyc(option.value.provider);
-      const open = () => id === run && checkout.value?.screen.name === "kyc";
-      if (!open()) return;
-      if (start.outcome !== "page") return dispatch({ type: "submitted" });
-      const allowed = await permitted({ page: start.url });
-      if (!open()) return;
-      if (allowed) kycUrl.value = start.url;
-      else close(NO_PERMISSION);
+      const opening = await kyc.open(option.value.provider, hide);
+      if (id !== run) return;
+      if (opening === "none") dispatch({ type: "submitted" });
+      else if (opening === "denied") close(NO_PERMISSION);
     } catch (e) {
       if (id === run) fail(e);
     }
@@ -236,7 +238,8 @@ export function createHeadlessCheckout(ports: CheckoutPorts) {
     checkout,
     option,
     order,
-    kycUrl,
+    kycUrl: kyc.url,
+    kycHidden: kyc.hidden,
     charges,
     busy,
     error,

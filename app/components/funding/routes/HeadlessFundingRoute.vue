@@ -27,15 +27,15 @@ const props = defineProps<{
 const emit = defineEmits<{ leave: [] }>();
 
 // Destructured so the template reads each ref as its value.
-const { checkout: state, option, order, kycUrl, charges, busy, error } = props.checkout;
+const { checkout: state, option, order, kycUrl, kycHidden, charges, busy, error } = props.checkout;
 const screen = computed(() => state.value?.screen ?? null);
 
 /** The screens with a call in progress and nothing for the buyer to do. */
 const LOADING = new Set(["checking", "kyc", "unusable", "price", "ordering", "tracking"]);
-/** A provider's page comes next: the identity check, or the card form. */
+/** A provider's page comes next: the identity check, or the card form after the price check. */
 const pageNext = computed(() => {
   const name = screen.value?.name;
-  return name === "kyc" || (name === "ordering" && props.method === "card");
+  return name === "kyc" || ((name === "price" || name === "ordering") && props.method === "card");
 });
 
 function close() {
@@ -62,7 +62,12 @@ function close() {
       :error="error"
       @accept="checkout.acceptTerms"
     />
-    <HeadlessKycScreen v-else-if="screen.name === 'kyc' && kycUrl !== null" :url="kycUrl" />
+    <HeadlessKycScreen
+      v-else-if="screen.name === 'kyc' && kycUrl !== null"
+      :url="kycUrl"
+      :provider="provider"
+      :hidden="kycHidden"
+    />
     <HeadlessBlockedScreen
       v-else-if="screen.name === 'blocked'"
       :reason="screen.reason"
@@ -94,7 +99,7 @@ function close() {
       @paid="checkout.dispatch({ type: 'bank-paid' })"
       @leave="close"
     />
-    <HeadlessReviewScreen v-else-if="screen.name === 'waiting'" />
+    <HeadlessReviewScreen v-else-if="screen.name === 'waiting' || kycHidden" :provider="provider" />
     <HeadlessSkeleton v-else-if="LOADING.has(screen.name)" :page="pageNext" />
   </template>
 </template>
