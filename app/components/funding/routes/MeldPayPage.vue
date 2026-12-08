@@ -24,24 +24,31 @@ const session = useSessionStore();
 const requests = useRequestsStore();
 
 const words = computed(() => {
+  const record = requests.foregroundRecord;
+  const provider = record === null ? undefined : providerNameOf(record);
+  const checking = provider ? `Checking with ${provider}` : undefined;
   if (props.method === "bank") {
     return {
       heading: "Your transfer details",
       watching: "Watching for your transfer",
+      checking: checking ?? "Checking your transfer",
       hint: "Sent it already? It’ll show up here on its own.",
       openLabel: "Open transfer details",
       pageName: "the transfer details",
     };
   }
-  const record = requests.foregroundRecord;
-  const provider = record === null ? undefined : providerNameOf(record);
   return {
     heading: provider ? `Finish on ${provider}` : "Finish your payment",
     watching: "Watching for your payment",
+    checking: checking ?? "Checking your payment",
     hint: "Paid already? It’ll show up here on its own.",
     openLabel: provider ? `Open ${provider}` : "Open payment page",
     pageName: provider ?? "the payment page",
   };
+});
+const status = computed(() => {
+  if (!session.meldPayUrl) return "Preparing secure payment…";
+  return requests.meldReturned ? words.value.checking : words.value.watching;
 });
 const terms = computed(() => {
   const cash = cashText(props.cashAmount);
@@ -66,7 +73,7 @@ watch(
     <ProviderPageScreen
       :heading="words.heading"
       :terms="terms"
-      :status="session.meldPayUrl ? words.watching : 'Preparing secure payment…'"
+      :status="status"
       :hint="words.hint"
       :open-label="words.openLabel"
       :page-name="words.pageName"

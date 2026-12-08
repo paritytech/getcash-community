@@ -867,7 +867,7 @@ describe("request reducer: top-up transitions", () => {
     expect(reduce(skipped, { source: "user", at: at(2), event: "deposit-skipped" })).toBe(skipped);
   });
 
-  it("the buyer's return, as the provider reports it, stamps meldSubmittedAt once", () => {
+  it("the buyer's return, as the provider reports it, is kept once and is not a payment", () => {
     const { meldSubmittedAt: _stamp, ...unsubmitted } = card();
     const back = (time: number, buyerReturnedAt: number): Observation => ({
       source: "provider",
@@ -877,11 +877,12 @@ describe("request reducer: top-up transitions", () => {
       buyerReturnedAt,
     });
     const returned = reduce(unsubmitted, back(at(2), at(1)));
-    expect(returned.meldSubmittedAt).toBe(at(1));
+    expect(returned.meldReturnedAt).toBe(at(1));
+    expect(returned.meldSubmittedAt).toBeUndefined();
     expect(returned.status).toEqual(unsubmitted.status);
-    expect(reduce(returned, back(at(4), at(3))).meldSubmittedAt).toBe(at(1));
+    expect(reduce(returned, back(at(4), at(3))).meldReturnedAt).toBe(at(1));
     // The adapter's clock runs ahead of this device's.
-    expect(reduce(unsubmitted, back(at(2), at(9))).meldSubmittedAt).toBe(at(2));
+    expect(reduce(unsubmitted, back(at(2), at(9))).meldReturnedAt).toBe(at(2));
   });
 });
 

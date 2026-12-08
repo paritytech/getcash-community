@@ -161,7 +161,7 @@ export function meldStageOf(
   if (rail.provider !== "meld") return null;
   if (rail.stage === "failed") return "failed";
   if (rail.stage === "delivered") return "complete";
-  // The buyer's return hands the screen over, not the provider's first sighting: a challenge
+  // The buyer's paid stamp hands the screen over, not the provider's first sighting: a challenge
   // may still follow that.
   return record.meldSubmittedAt === undefined ? "waiting" : "receiving";
 }

@@ -305,7 +305,7 @@ describe("requests store: the Meld poll", () => {
     expect(counting.writesTo(key)).toBe(2);
   });
 
-  it("the buyer's return, as the adapter reports it, hands the journey over", async () => {
+  it("the buyer's return, as the adapter reports it, is kept without handing the journey over", async () => {
     vi.useFakeTimers();
     const requests = useRequestsStore();
     const client = fakeMeldClient("session_opened");
@@ -314,11 +314,12 @@ describe("requests store: the Meld poll", () => {
 
     requests.startMeldPoll(CARD_REF, client, "mfr");
     await settled();
-    expect(requests.meldSubmitted).toBe(false);
+    expect(requests.meldReturned).toBe(false);
 
     client.buyerReturnedAt = FIXTURE_NOW - MELD_POLL_MS;
     await nextPoll();
-    expect(requests.meldSubmitted).toBe(true);
+    expect(requests.meldReturned).toBe(true);
+    expect(requests.meldSubmitted).toBe(false);
   });
 
   it("a 404 stops the poll with the do-not-pay-again message", async () => {

@@ -387,6 +387,8 @@ export interface TopUpRecord {
    *  concluded journey names it, and a refund is theirs to trace. */
   meldServiceProvider?: string;
   meldSubmittedAt?: number;
+  /** When the provider sent the buyer back from its page. Says nothing about a payment. */
+  meldReturnedAt?: number;
   /** Demo only: when Skip was pressed, so a re-open never offers Skip again for this request. */
   depositSkippedAt?: number;
   depositAddress?: string;

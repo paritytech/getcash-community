@@ -532,8 +532,8 @@ function applyProviderResult(record: TopUpRecord, observation: ProviderResult): 
   );
   let next = witnessed(railed, { provider: { status: result.status, at } });
   // The adapter's clock, never later than this device's.
-  if (buyerReturnedAt !== undefined && next.meldSubmittedAt === undefined) {
-    next = { ...next, meldSubmittedAt: Math.min(buyerReturnedAt, at) };
+  if (buyerReturnedAt !== undefined && next.meldReturnedAt === undefined) {
+    next = { ...next, meldReturnedAt: Math.min(buyerReturnedAt, at) };
   }
   if (rail.stage !== "failed" && stageRank(rail.stage) >= stageRank("received")) {
     // The rail reports the buyer paid; a payment reported after the window closed re-opens the
