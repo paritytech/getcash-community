@@ -58,7 +58,9 @@ const error = computed(() => {
       <p v-if="error" class="mb-4 text-center text-body-m text-fg-error" role="alert">
         {{ error }}
       </p>
-      <p v-else class="mb-4 text-center text-body-m text-fg-secondary">{{ notice ?? hint }}</p>
+      <p v-if="notice || !error" class="mb-4 text-center text-body-m text-fg-secondary">
+        {{ notice ?? hint }}
+      </p>
       <div class="flex flex-col gap-3">
         <PillButton :disabled="!canOpen || opening" @click="emit('open')">
           <span class="flex items-center justify-center gap-2">
