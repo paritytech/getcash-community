@@ -182,6 +182,8 @@ export type MeldCancelResult =
   | { readonly outcome: "cancelled"; readonly cancelledAt?: number }
   /** A payment is already on its way, or the request has concluded, so it cannot be cancelled. */
   | { readonly outcome: "not-cancellable" }
+  /** The adapter could not ask the provider about a payment, so it withdrew nothing. */
+  | { readonly outcome: "unconfirmed" }
   /** The adapter does not know this request (unknown id, or it belongs to another caller). */
   | { readonly outcome: "not-found" };
 
@@ -863,6 +865,8 @@ export function createMeldClient(config: MeldEndpointConfig): MeldClientLike & M
           err.code === "REQUEST_NOT_CANCELLABLE"
         )
           return { outcome: "not-cancellable" };
+        if (err instanceof AdapterRefusal && err.tag === "ProviderTimeout")
+          return { outcome: "unconfirmed" };
         // The adapter has no such request (unknown id, or another caller's). Nothing to withdraw.
         if (err instanceof AdapterRefusal && err.status === 404) return { outcome: "not-found" };
         throw err;

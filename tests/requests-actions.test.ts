@@ -417,6 +417,24 @@ describe("requests store: foreground, clock and user actions", () => {
     expect(requests.openRecords.map((record) => record.ref)).toEqual([ref]);
   });
 
+  it("an adapter that could not ask the provider keeps the request", async () => {
+    meldCancel.run = () => Promise.resolve({ outcome: "unconfirmed" });
+    routeCardEverywhere();
+    const session = useSessionStore();
+    const requests = useRequestsStore();
+    session.setMethod("card");
+    session.setAmount("100");
+    await session.fetchMeldQuote();
+    await session.start();
+    const ref = requestRefOf("meld-card", 1);
+
+    expect(await session.cancelTopUp()).toBe(false);
+    expect(session.cancelNotice).toBe(
+      "Couldn't confirm this top-up can still be cancelled, so nothing was cancelled. Please try again.",
+    );
+    expect(requests.get(ref)?.status.kind).toBe("awaiting-deposit");
+  });
+
   it("a dead adapter does not strand the cancel", async () => {
     meldCancel.run = () => Promise.reject(new Error("adapter down"));
     routeCardEverywhere();

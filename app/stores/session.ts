@@ -320,6 +320,9 @@ function meldMintFeeFiat(raw: MeldQuoteRaw, sizing: PsmFundingSizing): string | 
 /** Half a cent: below this the split and the total still round to the same figure. */
 const FEE_SPLIT_TOLERANCE = 0.005;
 
+const CANCEL_UNCONFIRMED =
+  "Couldn't confirm this top-up can still be cancelled, so nothing was cancelled. Please try again.";
+
 /**
  * Reports a rail total its own components do not account for.
  *
@@ -2417,8 +2420,7 @@ export const useSessionStore = defineStore("session", () => {
         if (verdict === "unconfirmed") {
           // A read that did not answer says nothing about the money: nothing was cancelled, and
           // the screen that asked stays put, so it has to say why the cancel didn't take.
-          cancelNotice.value =
-            "Couldn't confirm this top-up can still be cancelled, so nothing was cancelled. Please try again.";
+          cancelNotice.value = CANCEL_UNCONFIRMED;
           devLog(
             "coinage",
             "cancel declined: could not confirm the burner is empty",
@@ -2432,8 +2434,9 @@ export const useSessionStore = defineStore("session", () => {
       // payable page for this request, so its link could still be paid against a top-up the buyer
       // was told was over. If the adapter refuses because a payment is already on its way, respect
       // it and keep the request: telling the buyer it is cancelled while their money moves is the
-      // one thing not to say. A transport error fails open (a still-served page is the pre-existing
-      // behaviour), so a dead adapter never strands the cancel.
+      // one thing not to say. An adapter that could not ask the provider withdrew nothing, so
+      // nothing is cancelled here either. A transport error fails open (a still-served page is the
+      // pre-existing behaviour), so a dead adapter never strands the cancel.
       const meldRequestId = meldFundingRequestId;
       if (meldStatusClient !== null && meldRequestId !== null) {
         try {
@@ -2448,6 +2451,16 @@ export const useSessionStore = defineStore("session", () => {
             devLog(
               "meld",
               "cancel refused by the adapter: a payment is already in flight",
+              undefined,
+              "warn",
+            );
+            return false;
+          }
+          if (outcome.outcome === "unconfirmed") {
+            cancelNotice.value = CANCEL_UNCONFIRMED;
+            devLog(
+              "meld",
+              "cancel declined: the adapter could not ask the provider",
               undefined,
               "warn",
             );

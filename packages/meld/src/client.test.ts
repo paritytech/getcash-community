@@ -671,6 +671,13 @@ describe("createMeldClient cancel", () => {
     expect(await client.cancel("funding-1")).toEqual({ outcome: "not-cancellable" });
   });
 
+  it("reports unconfirmed when the adapter could not ask the provider", async () => {
+    const { impl } = stubFetch(503, { error: { tag: "ProviderTimeout" }, request_id: "r1" });
+    const client = createMeldClient({ baseUrl: "https://adapter.test", fetchImpl: impl });
+
+    expect(await client.cancel("funding-1")).toEqual({ outcome: "unconfirmed" });
+  });
+
   it("reports not-found for an unknown request", async () => {
     const { impl } = stubFetch(404, {
       error: { tag: "Other", value: { code: "NOT_FOUND" } },
