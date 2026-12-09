@@ -2,9 +2,10 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import type { Address } from "viem";
 import { loadForwarderCreationCode } from "../src/common/artifacts";
 import { deriveUser, predictDepositAddress } from "../src/user";
-import { OneClickClient, OneClickError, type TokenInfo } from "../src/near/api";
+import { OneClickClient, OneClickError, type SignedIntent, type TokenInfo } from "../src/near/api";
 import { ETHEREUM_USDC, findAsset, fromBaseUnits, label, toBaseUnits } from "../src/near/assets";
 import { deriveRefundAccount } from "../src/near/identity";
+import { checkIntent, NEAR_RPC_URL, signIntent, VERIFIER } from "../src/near/intents";
 import { buildQuoteRequest, checkQuote, handoffOf, type LegRequest } from "../src/near/leg";
 import { verifyQuoteSignature } from "../src/near/signature";
 import { OneClickSim } from "../src/near/sim/engine";
@@ -14,7 +15,8 @@ import { localTreasury, silent } from "./helpers/near";
 import { deployStack, tokenBalance } from "./helpers/stack";
 
 // The dry runs: real, unauthenticated 1Click dry quotes, which price and validate a request but open no address and move
-// nothing. 1Click has no testnet, so this is as close to the real service as a test gets without money.
+// nothing. 1Click has no testnet, so this is as close to the real service as a test gets without money. One test opens a live
+// quote paid from the test seed's Intents account, which holds nothing, so its signed transfer cannot move anything.
 // Run with NEAR_LIVE=1 pnpm vitest run test/near.live.test.ts
 const live = process.env.NEAR_LIVE === "1";
 const SEED = "near-live-dry-run";
@@ -158,6 +160,19 @@ describe.skipIf(!live)("1Click dry runs (live)", () => {
     }
   });
 
+  it("quotes a refund out of the Intents account, whose one transfer the device checks and signs in the form intents.near takes", async () => {
+    const leg = { ...legFor("BTC(OMNI)@btc", "0.002"), dry: false, depositType: "INTENTS" as const };
+    const quote = checkQuote(leg, await client.quote(buildQuoteRequest(leg)));
+    const { intent } = await client.generateIntent(quote.depositAddress!, refund);
+    checkIntent(intent.payload, { signer: refund, depositAddress: quote.depositAddress!, assetId: leg.originAsset, amount: quote.amountIn, closesAt: quote.inactiveAt! });
+    const signed = await signIntent(intent.payload, deriveRefundAccount(SEED).key);
+    // intents.near checks the signature before the balance (another key fails as an unknown public key), so failing on the
+    // balance of this empty account means it took the signature.
+    expect(await simulateOnVerifier(signed)).toMatch(/insufficient balance/);
+    await expect(client.submitIntent(signed)).rejects.toMatchObject({ status: 400, message: "Signed intent simulation failed" });
+    await pause();
+  });
+
   it("runs a whole swap in the simulator at the price of a real dry quote", async () => {
     anvil = await startAnvil();
     const stack = await deployStack(anvil.url);
@@ -179,3 +194,27 @@ describe.skipIf(!live)("1Click dry runs (live)", () => {
     console.log(`150 USDT@tron -> ${fromBaseUnits(quote.amountOut, findAsset(tokens, ETHEREUM_USDC))} USDC in ${forwarder} at the live price`);
   });
 });
+
+// intents.near's simulate_intents, a view call over NEAR RPC: what the verifier would do with the signed intents, without running
+// them. Answers with the verifier's own error when it would refuse them.
+async function simulateOnVerifier(signed: SignedIntent): Promise<string> {
+  const response = await fetch(process.env.NEAR_RPC_URL ?? NEAR_RPC_URL, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    signal: AbortSignal.timeout(15_000),
+    body: JSON.stringify({
+      jsonrpc: "2.0",
+      id: "simulate",
+      method: "query",
+      params: {
+        request_type: "call_function",
+        finality: "final",
+        account_id: VERIFIER,
+        method_name: "simulate_intents",
+        args_base64: Buffer.from(JSON.stringify({ signed: [signed] })).toString("base64"),
+      },
+    }),
+  });
+  const body = (await response.json()) as { result?: { result?: number[]; error?: unknown }; error?: unknown };
+  return body.result?.result ? Buffer.from(body.result.result).toString("utf8") : JSON.stringify(body.result?.error ?? body.error);
+}

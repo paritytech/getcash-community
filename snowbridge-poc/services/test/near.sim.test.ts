@@ -6,6 +6,7 @@ import { generatePrivateKey, privateKeyToAccount } from "viem/accounts";
 import type { StatusResponse } from "../src/near/api";
 import { ETHEREUM_USDC } from "../src/near/assets";
 import { deriveRefundAccount } from "../src/near/identity";
+import { checkIntent, signIntent } from "../src/near/intents";
 import { verifyQuoteSignature } from "../src/near/signature";
 import { loadSimConfig } from "../src/near/sim/config";
 import { OneClickSim } from "../src/near/sim/engine";
@@ -18,7 +19,10 @@ import { deployStack, tokenBalance } from "./helpers/stack";
 
 const BTC = "1cs_v1:btc:native:coin";
 const TRON_USDT = "nep141:tron-d28a265909efecdcee7c5028585214ea0b96f015.omft.near";
+const REFUND_KEY = deriveRefundAccount("sim-test").key;
 const REFUND = deriveRefundAccount("sim-test").intentsAccount;
+// What a BTC(OMNI) balance is inside Intents.
+const OMNI_BTC = "nep141:nbtc.bridge.near";
 
 let anvil: Anvil;
 
@@ -310,5 +314,53 @@ describe("1Click simulator", () => {
     sim.deposit(quote.depositAddress!, BigInt(quote.amountIn));
     expect((await finish(sim, quote.depositAddress!)).status).toBe("FAILED");
     expect(await balance()).toBe(0n);
+  });
+
+  it("credits a refund into the Intents account, and moves it on to the recipient with the transfer intent the refund key signs", async () => {
+    const { sim, body, clock, balance } = await setup();
+    sim.setFill(9_850);
+    const { quote } = await sim.quote(body());
+    sim.deposit(quote.depositAddress!, BigInt(quote.amountIn));
+    expect((await finish(sim, quote.depositAddress!)).status).toBe("REFUNDED");
+    // An INTENTS refund costs nothing, so the whole deposit is back, held as the ledger token.
+    const held = sim.balance(REFUND, OMNI_BTC);
+    expect(held).toBe(BigInt(quote.amountIn));
+
+    sim.setFill(10_000);
+    const funded = await sim.quote(body({ depositType: "INTENTS", amount: held.toString() }));
+    expect(funded.quote.depositAddress).toMatch(/^[0-9a-f]{64}$/);
+    const { intent } = sim.generateIntent({ type: "swap_transfer", standard: "erc191", signerId: REFUND, depositAddress: funded.quote.depositAddress });
+    checkIntent(intent.payload, { signer: REFUND, depositAddress: funded.quote.depositAddress!, assetId: BTC, amount: held, closesAt: funded.quote.deadline!, now: clock.now });
+    const { intentHash } = await sim.submitIntent({ type: "swap_transfer", signedData: await signIntent(intent.payload, REFUND_KEY) });
+    expect(sim.balance(REFUND, OMNI_BTC)).toBe(0n);
+
+    const done = await finish(sim, funded.quote.depositAddress!);
+    expect(done.status).toBe("SUCCESS");
+    expect(done.swapDetails.intentHashes).toEqual([intentHash]);
+    expect(await balance()).toBe(BigInt(funded.quote.amountOut));
+  });
+
+  it("refuses a signed intent the way the live API does: unreadable, another signer, more than the balance, or replayed", async () => {
+    const { sim, body } = await setup({ fund: 0n });
+    sim.credit(REFUND, OMNI_BTC, 100_000n);
+    const funded = await sim.quote(body({ depositType: "INTENTS", amount: "200000" }));
+    const ask = { type: "swap_transfer", standard: "erc191", signerId: REFUND, depositAddress: funded.quote.depositAddress };
+    const { payload } = sim.generateIntent(ask).intent;
+    const submit = async (signedData: unknown) => rejection(sim.submitIntent({ type: "swap_transfer", signedData }));
+
+    expect(await submit({ standard: "erc191", payload: "{}", signature: "secp256k1:1" })).toEqual({ status: 400, message: "Cannot parse signed intent" });
+    expect(await submit(await signIntent(payload, deriveRefundAccount("someone-else").key))).toEqual({ status: 400, message: "Signed intent simulation failed" });
+    expect(await submit(await signIntent(payload, REFUND_KEY))).toEqual({ status: 400, message: "Signed intent simulation failed" });
+    expect(sim.balance(REFUND, OMNI_BTC)).toBe(100_000n);
+
+    sim.credit(REFUND, OMNI_BTC, 100_000n);
+    const signed = await signIntent(payload, REFUND_KEY);
+    await sim.submitIntent({ type: "swap_transfer", signedData: signed });
+    sim.credit(REFUND, OMNI_BTC, 200_000n);
+    expect(await submit(signed)).toEqual({ status: 400, message: "Signed intent simulation failed" });
+
+    const onChain = await sim.quote(body());
+    expect((await rejection(Promise.resolve().then(() => sim.generateIntent({ ...ask, depositAddress: onChain.quote.depositAddress })))).status).toBe(400);
+    expect((await rejection(Promise.resolve().then(() => sim.generateIntent({ type: "swap_transfer" })))).message).toMatch(/^Validation failed: standard: standard must be one of/);
   });
 });

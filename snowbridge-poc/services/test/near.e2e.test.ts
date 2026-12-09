@@ -4,6 +4,7 @@ import { getDeposits } from "../src/user";
 import { OneClickClient, OneClickError, type StatusResponse } from "../src/near/api";
 import { ETHEREUM_USDC } from "../src/near/assets";
 import { deriveRefundAccount } from "../src/near/identity";
+import { checkIntent, signIntent } from "../src/near/intents";
 import { buildQuoteRequest, checkQuote, handoffOf, LegError, type LegRequest } from "../src/near/leg";
 import { OneClickSim } from "../src/near/sim/engine";
 import { FixedPrices } from "../src/near/sim/prices";
@@ -161,5 +162,34 @@ describe("NEAR leg into the Snowbridge forwarder", () => {
     await harness.service.tick();
     expect(await gatewayCalls(stack)).toHaveLength(0);
     expect(await tokenBalance(stack, stack.token, erin.deposit)).toBe(0n);
+  });
+
+  it("finishes a swap refunded into the Intents account: the refund key signs one transfer, the forwarder is paid and bridged", async () => {
+    const context = await setup();
+    const { stack, harness, sim, client } = context;
+    const frank = newDepositor(stack, "frank-near");
+    await frank.register(harness.baseUrl);
+    sim.setFill(9_800);
+    const refunded = await swap(context, legFor("frank-near", frank.deposit));
+    expect(refunded.final.status).toBe("REFUNDED");
+    expect(await tokenBalance(stack, stack.token, frank.deposit)).toBe(0n);
+
+    // The device moves what came back: a quote paid from its Intents account, then the one transfer 1Click asks for, checked and
+    // signed by the refund key.
+    sim.setFill(10_000);
+    const refund = deriveRefundAccount("frank-near");
+    const leg = legFor("frank-near", frank.deposit, { amount: BigInt(refunded.final.swapDetails.refundedAmount!), depositType: "INTENTS" });
+    const quote = checkQuote(leg, await client.quote(buildQuoteRequest(leg)), sim.quoteKey);
+    const { intent } = await client.generateIntent(quote.depositAddress!, refund.intentsAccount);
+    checkIntent(intent.payload, { signer: refund.intentsAccount, depositAddress: quote.depositAddress!, assetId: leg.originAsset, amount: quote.amountIn, closesAt: quote.inactiveAt! });
+    await client.submitIntent(await signIntent(intent.payload, refund.key));
+    const { final } = await trackSwap(client, quote.depositAddress!, { intervalMs: 20, timeoutMs: 10_000 });
+    const handoff = handoffOf(leg.target, final);
+    expect(await tokenBalance(stack, stack.token, frank.deposit)).toBe(handoff.amountOut);
+
+    await harness.service.tick();
+    const [call, ...rest] = await gatewayCalls(stack);
+    expect(rest).toHaveLength(0);
+    expect(call).toMatchObject({ sender: stack.router, token: stack.token, amount: handoff.amountOut });
   });
 });
