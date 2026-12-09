@@ -95,8 +95,9 @@ export class FixedPrices implements PriceSource {
       priced = { amountIn: amount, minAmountIn, amountOut, minAmountOut: (amountOut * (BPS - slippage)) / BPS, timeEstimate, refundFee, withdrawFee };
     }
 
-    // Live, the chain minimum is checked before the amount itself: 0 USDT from Tron gets the $100 message.
-    const minimum = MIN_USD[origin.blockchain];
+    // Live, the chain minimum is checked before the amount itself: 0 USDT from Tron gets the $100 message. Deposits from an Intents
+    // balance are exempt, as live.
+    const minimum = request.depositType === "INTENTS" ? undefined : MIN_USD[origin.blockchain];
     if (minimum !== undefined && usd(priced.amountIn, origin) < minimum) {
       throw new SimRejection(400, `Temporary swap limits: minimum swap amount is $${minimum}`);
     }
