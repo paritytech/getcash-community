@@ -1,6 +1,7 @@
 // The exact payment: a provider that quoted a fixed figure, a fiat sale through Meld, is paid that
 // figure from the key on Asset Hub and nothing else. What the sale landed above it stays on the
-// key.
+// key. A direct withdrawal's destination is paid the same way, a figure sized at all the key
+// holds but the payment's cost (`emptiesKey`).
 //
 // NEVER TWICE. The key keeps funds after this payment, so its balance alone cannot say the payment
 // went out. The nonce says it instead. The key signs nothing on Asset Hub before this payment (the
@@ -8,7 +9,8 @@
 // in flight before the broadcast, and a second copy is stale. A key past that nonce was paid from:
 // the payment stands when the balance fell by at least the amount. A key past it that did not fall
 // that far, or past it with nothing in flight, is not decided here. The run stops for a human
-// rather than risk paying twice.
+// rather than risk paying twice. A payment that empties the key is read from what the key still
+// holds instead: under half the amount it is out, and otherwise the chain refused it.
 //
 // A transfer the chain refused at dispatch spent its nonce and moved nothing, so the next attempt
 // takes the next one. A dry run before every broadcast keeps that rare.
@@ -19,16 +21,15 @@
 // again there: still one nonce, still never twice.
 
 import type { PolkadotSigner } from "polkadot-api";
-import type { TokenSpec } from "@getsome/core";
+import { TOKENS, type TokenSpec } from "@getsome/core";
 import {
+  asLocation,
   describeDispatchError,
   includedInBlock,
   isStable,
   priceNativeFeeIn,
   signedOrigin,
-  stableLocation,
-  stableTxOptions,
-  type Stable,
+  type Location,
 } from "@getsome/funding";
 import { bounded } from "./bounded";
 import type { AssetHubApi } from "./fees";
@@ -48,13 +49,23 @@ export const residueReturnFloor = (token: TokenSpec): bigint => {
   return isStable(token.symbol) ? unit : unit / 10n;
 };
 
-/** The stable the key pays in and is charged in, by its token-table symbol and pallet-assets id;
- *  null for the native. A pallet-assets token that is not a stable cannot pay its own fee, so no
- *  payment is made in it. */
-function stableOf(token: TokenSpec): { symbol: Stable; assetHubId: number } | null {
-  if (token.assetHubId === undefined) return null;
-  if (!isStable(token.symbol)) throw new Error(`no exact payment can be made in ${token.symbol}`);
-  return { symbol: token.symbol, assetHubId: token.assetHubId };
+/** A pallet-assets token that pays its own fee: its symbol, its id and the location the fee is
+ *  charged and priced under. */
+interface FeeAsset {
+  symbol: string;
+  assetHubId: number;
+  location: Location;
+}
+
+/** `token` as the asset the key pays in and is charged in, a stable or dotUSD; null for the
+ *  native. Any other pallet-assets token cannot pay its own fee, so no payment is made in it. */
+function feeAssetOf(token: TokenSpec): FeeAsset | null {
+  const { symbol, assetHubId } = token;
+  if (assetHubId === undefined) return null;
+  if (!isStable(symbol) && assetHubId !== TOKENS.DOTUSD.assetHubId) {
+    throw new Error(`no exact payment can be made in ${symbol}`);
+  }
+  return { symbol, assetHubId, location: asLocation(token.location) };
 }
 
 /** Cross-tick memory for the payment. The driver persists it; `payExactOnce` mutates it. */
@@ -100,13 +111,16 @@ export interface ExactPayInput {
   assetHubApi: AssetHubApi;
   /** The key: its Asset Hub SS58 and its signer. */
   key: { address: string; signer: PolkadotSigner };
-  /** The provider's deposit address, SS58. */
+  /** The account paid, SS58: a provider's deposit address, or a withdrawal's destination. */
   to: string;
-  /** Exactly what the provider expects, base units of `token`. */
+  /** Exactly what it is paid, base units of `token`. */
   amount: bigint;
-  /** The token the key holds and the provider takes: the native, or a stable, which pays the
+  /** The token the key holds and pays in: the native, or a stable or dotUSD, which pays the
    *  transfer's fee itself. */
   token: TokenSpec;
+  /** The amount is all the key holds of `token` but the payment's cost, so a key past the
+   *  payment's nonce is read from what it still holds (`exactPaymentShows`). */
+  emptiesKey?: boolean;
   tickTimeoutMs: number;
   submitTimeoutMs: number;
   signOptions?: Record<string, unknown>;
@@ -130,59 +144,96 @@ export function buildExactPay(api: AssetHubApi, to: string, amount: bigint, toke
   return api.tx.Assets.transfer_keep_alive({ id: token.assetHubId, target, amount });
 }
 
-/** The options a payment in `token` is signed and priced with: a stable charges the fee in
- *  itself, the native needs nothing. */
+/** The options a payment in `token` is signed and priced with: a stable or dotUSD charges the fee
+ *  in itself, the native needs nothing. */
 const feeOptionsOf = (token: TokenSpec): Record<string, unknown> => {
-  const stable = stableOf(token);
-  return stable === null ? {} : stableTxOptions(stable.symbol);
+  const asset = feeAssetOf(token);
+  return asset === null ? {} : { asset: asset.location };
 };
 
 /**
- * The least the key must hold of `token` on Asset Hub to pay `amount` to `to`: the amount, the
- * transfer's fee with headroom, priced into a stable through its pool, and what the key keeps to
- * stay alive: the existential deposit in the native, the asset's min_balance in a stable, read
- * live. The sale is held to it before anything leaves People.
+ * What paying `amount` of `token` to `to` costs the key beyond the amount: the transfer's fee with
+ * headroom, priced into a stable or dotUSD through its pool, and what the key keeps to stay alive:
+ * the existential deposit in the native, the asset's min_balance otherwise, read live.
  */
-export async function exactPaymentFloor(
+export async function exactPaymentCost(
   api: AssetHubApi,
   from: string,
   to: string,
   amount: bigint,
   token: TokenSpec,
 ): Promise<bigint> {
-  const stable = stableOf(token);
+  const asset = feeAssetOf(token);
   const feeNative = await buildExactPay(api, to, amount, token).getEstimatedFees(
     from,
     feeOptionsOf(token) as never,
   );
   const [fee, keep] = await Promise.all([
-    stable === null
-      ? feeNative
-      : priceNativeFeeIn(api, stableLocation(stable.symbol), feeNative, stable.symbol),
-    stable === null ? api.constants.Balances.ExistentialDeposit() : minBalanceOf(api, stable),
+    asset === null ? feeNative : priceNativeFeeIn(api, asset.location, feeNative, asset.symbol),
+    asset === null ? api.constants.Balances.ExistentialDeposit() : minBalanceOf(api, asset),
   ]);
-  return amount + (fee * BigInt(100 + PAY_FEE_HEADROOM_PCT)) / 100n + keep;
+  return (fee * BigInt(100 + PAY_FEE_HEADROOM_PCT)) / 100n + keep;
 }
 
-/** A stable's `min_balance` on Asset Hub, below which an account of it is reaped. */
-async function minBalanceOf(
+/**
+ * The least the key must hold of `token` on Asset Hub to pay `amount` to `to`: the amount and the
+ * payment's cost. The sale is held to it before anything leaves People.
+ */
+export const exactPaymentFloor = async (
   api: AssetHubApi,
-  stable: { symbol: Stable; assetHubId: number },
-): Promise<bigint> {
-  const details = await api.query.Assets.Asset.getValue(stable.assetHubId);
-  if (details === undefined) throw new Error(`${stable.symbol} is not an asset on Asset Hub`);
+  from: string,
+  to: string,
+  amount: bigint,
+  token: TokenSpec,
+): Promise<bigint> => amount + (await exactPaymentCost(api, from, to, amount, token));
+
+/** The asset's `min_balance` on Asset Hub, below which an account of it is reaped. */
+async function minBalanceOf(api: AssetHubApi, asset: FeeAsset): Promise<bigint> {
+  const details = await api.query.Assets.Asset.getValue(asset.assetHubId);
+  if (details === undefined) throw new Error(`${asset.symbol} is not an asset on Asset Hub`);
   return details.min_balance;
 }
 
 /**
+ * Whether the key, read at one head, shows the payment out: past the payment's nonce with its
+ * balance down by at least the amount. A payment that empties the key shows in what is left, under
+ * half the amount, so that neither a deposit since nor a fee over its estimate changes the reading
+ * (`exitRan` in tick.ts).
+ */
+export const exactPaymentShows = (
+  key: { free: bigint; nonce: number },
+  state: Pick<ExactPayState, "nonce" | "balanceBefore">,
+  amount: bigint,
+  emptiesKey = false,
+): boolean =>
+  key.nonce > state.nonce &&
+  (emptiesKey ? key.free < amount / 2n : BigInt(state.balanceBefore ?? "0") - key.free >= amount);
+
+/**
+ * An attempt the chain included and refused: its nonce is spent and nothing moved, so the next
+ * attempt is signed at `nextNonce`. Throws a WithdrawRejectedError at MAX_REJECTIONS.
+ */
+function refused(state: ExactPayState, nextNonce: number, reason: string): never {
+  state.nonce = nextNonce;
+  state.inFlight = false;
+  state.balanceBefore = null;
+  state.anchor = null;
+  state.seen = null;
+  state.rejections += 1;
+  if (state.rejections >= MAX_REJECTIONS) throw new WithdrawRejectedError("pay", reason);
+  throw new Error(`payment rejected: ${reason}`);
+}
+
+/**
  * What the key's nonce says about the payment: `paid` once the key signed past the payment's nonce
- * and its balance fell by the amount, `open` while the key still stands at it. Throws
+ * and shows the payment out, `open` while the key still stands at it. A payment that empties the
+ * key and does not show past its nonce was refused, as `refused` has it. Throws
  * PaymentUnresolvedError for anything else.
  */
 function judge(
   key: { free: bigint; nonce: number },
   state: ExactPayState,
-  amount: bigint,
+  { amount, emptiesKey }: Pick<ExactPayInput, "amount" | "emptiesKey">,
 ): "paid" | "open" {
   if (key.nonce > state.nonce) {
     if (!state.inFlight) {
@@ -190,8 +241,11 @@ function judge(
         `the key is at nonce ${key.nonce} on Asset Hub, and no payment was in flight at ${state.nonce}`,
       );
     }
+    if (exactPaymentShows(key, state, amount, emptiesKey)) return "paid";
+    if (emptiesKey) {
+      refused(state, key.nonce, `the key still holds ${key.free} of the ${amount} it pays`);
+    }
     const fell = BigInt(state.balanceBefore ?? "0") - key.free;
-    if (fell >= amount) return "paid";
     throw new PaymentUnresolvedError(
       `the key signed at nonce ${state.nonce} and its balance fell by ${fell}, less than the ${amount} it pays`,
     );
@@ -230,13 +284,13 @@ async function watchedFromBest(
 export async function exactPaymentLanded(
   input: Pick<
     ExactPayInput,
-    "assetHubApi" | "readKey" | "readFinalizedNumber" | "amount" | "tickTimeoutMs"
+    "assetHubApi" | "readKey" | "readFinalizedNumber" | "amount" | "emptiesKey" | "tickTimeoutMs"
   >,
   state: ExactPayState,
 ): Promise<boolean> {
   if (!state.inFlight) return false;
   const key = await bounded(input.readKey(), input.tickTimeoutMs, "key read");
-  if (judge(key, state, input.amount) === "paid") return watchedFromBest(input, state);
+  if (judge(key, state, input) === "paid") return watchedFromBest(input, state);
   const anchor = state.anchor ?? null;
   if (anchor !== null && input.readFinalizedNumber !== undefined) {
     const finalized = await bounded(
@@ -248,7 +302,7 @@ export async function exactPaymentLanded(
       // Read again after the finalized head, so the best head holds every block the attempt
       // could have landed in.
       const again = await bounded(input.readKey(), input.tickTimeoutMs, "key read");
-      if (judge(again, state, input.amount) === "paid") return watchedFromBest(input, state);
+      if (judge(again, state, input) === "paid") return watchedFromBest(input, state);
       state.inFlight = false;
       state.balanceBefore = null;
       state.anchor = null;
@@ -264,7 +318,7 @@ export async function exactPaymentLanded(
  */
 export async function payExactOnce(input: ExactPayInput, state: ExactPayState): Promise<void> {
   const key = await bounded(input.readKey(), input.tickTimeoutMs, "key read");
-  if (judge(key, state, input.amount) === "paid") {
+  if (judge(key, state, input) === "paid") {
     await watchedFromBest(input, state);
     return;
   }
@@ -310,15 +364,5 @@ export async function payExactOnce(input: ExactPayInput, state: ExactPayState): 
     state.seen = { number: res.block.number, hash: res.block.hash };
     return;
   }
-  // Included and refused: the nonce is spent and nothing moved, so the next attempt takes the
-  // next nonce.
-  state.nonce += 1;
-  state.inFlight = false;
-  state.balanceBefore = null;
-  state.anchor = null;
-  state.seen = null;
-  state.rejections += 1;
-  const reason = describeDispatchError(res.dispatchError);
-  if (state.rejections >= MAX_REJECTIONS) throw new WithdrawRejectedError("pay", reason);
-  throw new Error(`payment rejected: ${reason}`);
+  refused(state, state.nonce + 1, describeDispatchError(res.dispatchError));
 }

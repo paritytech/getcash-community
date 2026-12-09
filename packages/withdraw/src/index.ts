@@ -24,6 +24,7 @@ export {
   XCM_TX_FEE_HEADROOM_PCT,
 } from "./fees";
 export {
+  addressOf,
   buildPoolExit,
   buildRedeemBatch,
   cashToExit,
@@ -83,8 +84,10 @@ export type {
   RailStep,
 } from "./rail-leg";
 export {
+  exactPaymentCost,
   exactPaymentFloor,
   exactPaymentLanded,
+  exactPaymentShows,
   freshExactPayState,
   payExactOnce,
   PaymentUnresolvedError,

@@ -1,9 +1,11 @@
 // The redeem sized from what the key holds, held to the floors where the chain holds them: the
 // PSM's minimum swap on the CASH going in, before its fee, and the stable account's minimum on
-// what comes out.
+// what comes out. And the pool exit's call for a key that keeps the stable.
 
 import { describe, expect, it } from "vitest";
-import { RedeemTooSmallError, sizeRedeem, type RedeemFloors } from "./redeem";
+import { TOKENS } from "@getsome/core";
+import type { AssetHubApi } from "./fees";
+import { buildPoolExit, RedeemTooSmallError, sizeRedeem, type RedeemFloors } from "./redeem";
 
 /** USDT through the PSM at 0.5%. */
 const ROUTE = { tier: "psm", external: "USDT", feeRate: 5_000 } as const;
@@ -47,5 +49,30 @@ describe("sizing the redeem from what the key holds", () => {
     // 70_000 in less 350 of fee is 69_650 out; 70_352 in less 352 is 70_000.
     expect(refusedAt(() => sizeRedeem(70_000n + KEPT, FEE, ROUTE, floors))).toBe(70_000n);
     expect(sizeRedeem(70_352n + KEPT, FEE, ROUTE, floors).net).toBe(70_000n);
+  });
+});
+
+describe("the pool exit's call", () => {
+  it("is the swap alone, paid to the key, when no other account is named", () => {
+    const api = {
+      tx: {
+        AssetConversion: { swap_exact_tokens_for_tokens: (args: unknown) => ({ swap: args }) },
+      },
+    } as unknown as AssetHubApi;
+    const exit = buildPoolExit(api, {
+      route: ROUTE,
+      cashIn: 10_000_000n,
+      minOut: 9_000_000n,
+      key: "5Key",
+    });
+    expect(exit).toEqual({
+      swap: {
+        path: [TOKENS.CASH.location, TOKENS.PAS.location, TOKENS.USDT.location],
+        amount_in: 10_000_000n,
+        amount_out_min: 9_000_000n,
+        send_to: "5Key",
+        keep_alive: false,
+      },
+    });
   });
 });

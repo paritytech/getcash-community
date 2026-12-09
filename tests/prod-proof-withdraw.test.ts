@@ -4,7 +4,9 @@
 // in CI:
 //   PROD_PROOF_WITHDRAW=1 WITHDRAW_BURNER=getcash-prod-proof-<ms> pnpm vitest run tests/prod-proof-withdraw.test.ts
 // WITHDRAW_ASSET picks what lands: dot (the default), dotusd, usdt or usdc. A stable's sale is
-// decided as the page decides it, the PSM when it can serve and the pool otherwise.
+// decided as the page decides it, the PSM when it can serve and the pool otherwise. Off the PSM
+// tier the funds land on the burner's own Asset Hub account, and the burner sends them on to Alice
+// with a transfer, as the worker does.
 
 import { describe, it } from "vitest";
 import { AccountId, createClient } from "polkadot-api";
@@ -27,8 +29,11 @@ import {
   DEFAULT_WITHDRAW_SLIPPAGE_PCT,
   DEFAULT_WITHDRAW_SUBMIT_TIMEOUT_MS,
   DEFAULT_WITHDRAW_TICK_TIMEOUT_MS,
+  exactPaymentCost,
+  freshExactPayState,
   freshWithdrawTickState,
   PASEO_PEOPLE_POOL_ACCOUNT,
+  payExactOnce,
   withdrawTickOnce,
   WithdrawRejectedError,
 } from "@getsome/withdraw";
@@ -91,6 +96,9 @@ describe.runIf(process.env.PROD_PROOF_WITHDRAW === "1")("withdrawal production p
                 deposit: LANDING,
               });
       const token = depositTokenOf(route);
+      const keyHex = toHex(key.publicKey);
+      // The PSM tier's batch pays Alice from the key already.
+      const landingHex = route.tier === "psm" ? ALICE_HEX : keyHex;
       const readAlice = () => readDestinationBalance(assetHubApi, ALICE_HEX, token.assetHubId);
       const aliceBefore = await readAlice();
       console.log(
@@ -119,8 +127,8 @@ describe.runIf(process.env.PROD_PROOF_WITHDRAW === "1")("withdrawal production p
             {
               peopleApi,
               assetHubApi,
-              key: { address: key.address, publicKeyHex: toHex(key.publicKey), signer: key.signer },
-              destinationHex: ALICE_HEX,
+              key: { address: key.address, publicKeyHex: keyHex, signer: key.signer },
+              destinationHex: landingHex,
               assetHubParaId: PASEO_ASSET_HUB_PARA_ID,
               peopleParaId: PASEO_PEOPLE_PARA_ID,
               poolAccount: PASEO_PEOPLE_POOL_ACCOUNT,
@@ -151,7 +159,8 @@ describe.runIf(process.env.PROD_PROOF_WITHDRAW === "1")("withdrawal production p
                   nonce,
                 };
               },
-              readDestinationOnAssetHub: readAlice,
+              readDestinationOnAssetHub: (hex) =>
+                readDestinationBalance(assetHubApi, hex, token.assetHubId),
               assetHubAnchor: async () => {
                 const [best] = await ahC.getBestBlocks();
                 if (best === undefined) throw new Error("no best block on Asset Hub");
@@ -181,6 +190,34 @@ describe.runIf(process.env.PROD_PROOF_WITHDRAW === "1")("withdrawal production p
       }
       if (doneAt !== null) {
         console.log(`blocks final ${((Date.now() - doneAt) / 1000).toFixed(1)}s after done`);
+      }
+
+      if (landingHex === keyHex) {
+        // Everything the key holds but the transfer's cost. The worker sends it as soon as the
+        // landing shows; here the landing is final already.
+        const readKey = () => readAssetHubAccount(assetHubApi, keyHex, token);
+        const { free: held, nonce } = await readKey();
+        const cost = await exactPaymentCost(assetHubApi, key.address, ALICE, held, token);
+        const [best] = await ahC.getBestBlocks();
+        if (best === undefined) throw new Error("no best block on Asset Hub");
+        await payExactOnce(
+          {
+            assetHubApi,
+            key: { address: key.address, signer: key.signer },
+            to: ALICE,
+            amount: held - cost,
+            token,
+            emptiesKey: true,
+            tickTimeoutMs: DEFAULT_WITHDRAW_TICK_TIMEOUT_MS,
+            submitTimeoutMs: DEFAULT_WITHDRAW_SUBMIT_TIMEOUT_MS,
+            signOptions: { at: best.hash },
+            anchorNumber: best.number,
+            readKey,
+            onTx: (i) => console.log(`  TX ${i.call} block=${i.block} hash=${i.txHash}`),
+          },
+          { ...freshExactPayState(), nonce },
+        );
+        console.log(`key sent on: ${units(held - cost, token.decimals)} ${token.symbol}`);
       }
 
       const aliceAfter = await readAlice();

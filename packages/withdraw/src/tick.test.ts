@@ -59,6 +59,7 @@ const KEY = { address: "5Key", publicKeyHex: `0x${"07".repeat(32)}`, signer: {} 
 const DESTINATION = new Uint8Array(32).fill(0xaa);
 const DESTINATION_HEX = `0x${"aa".repeat(32)}`;
 const DESTINATION_SS58 = AccountId(42).dec(DESTINATION);
+const KEY_SS58 = AccountId(42).dec(KEY.publicKeyHex);
 /** What the destination holds before any withdrawal reaches it. */
 const DESTINATION_PAS = 3n * ED;
 const PSM_FEE_RATE = 5_000;
@@ -986,7 +987,7 @@ describe("withdrawTickOnce", () => {
     expect(world.state.submits.map((s) => s.call)).toEqual(["swap", "execute"]);
   });
 
-  it("sells the CASH on the pool from the key once the user chose it, the stable paid to the destination", async () => {
+  it("sells the CASH on the pool from the key once the user chose it, the stable sent on to the destination in the same batch", async () => {
     const world = scriptedWorld();
     const state = freshWithdrawTickState();
     await drive(world, 2, state, PSM_SALE);
@@ -996,16 +997,33 @@ describe("withdrawTickOnce", () => {
     const minOut = (quote * 95n) / 100n;
     const run = await drive(world, 2, state, PSM_SALE);
     expect(run.steps).toEqual(["redeem", "done"]);
-    const swap = world.state.submits[2]!;
-    expect(swap.call).toBe("swap_exact_tokens_for_tokens");
-    expect(swap.args).toEqual({
-      path: [TOKENS.CASH.location, TOKENS.PAS.location, TOKENS.USDT.location],
-      amount_in: cashIn,
-      amount_out_min: minOut,
-      send_to: DESTINATION_SS58,
-      keep_alive: false,
+    const batch = world.state.submits[2]!;
+    expect(batch.call).toBe("batch_all");
+    expect(batch.args).toEqual({
+      calls: [
+        {
+          type: "AssetConversion",
+          value: {
+            type: "swap_exact_tokens_for_tokens",
+            value: {
+              path: [TOKENS.CASH.location, TOKENS.PAS.location, TOKENS.USDT.location],
+              amount_in: cashIn,
+              amount_out_min: minOut,
+              send_to: KEY_SS58,
+              keep_alive: false,
+            },
+          },
+        },
+        {
+          type: "Assets",
+          value: {
+            type: "transfer_all",
+            value: { id: 1984, dest: { type: "Id", value: DESTINATION_SS58 }, keep_alive: false },
+          },
+        },
+      ],
     });
-    expect(swap.options).toEqual(exitOptions(AH_ANCHOR, 0));
+    expect(batch.options).toEqual(exitOptions(AH_ANCHOR, 0));
     // Held to the quote less the headroom; the destination gained the quote itself, and that is
     // what it received, not the floor.
     expect(state).toMatchObject({
@@ -1081,11 +1099,7 @@ describe("withdrawTickOnce", () => {
     world.state.finalizedAh = AH_ANCHOR + 2;
     await drive(world, 1, state, PSM_SALE);
     expect(state).toMatchObject({ arrived: true, redeemBlock: null });
-    expect(world.state.submits.map((s) => s.call)).toEqual([
-      "swap",
-      "execute",
-      "swap_exact_tokens_for_tokens",
-    ]);
+    expect(world.state.submits.map((s) => s.call)).toEqual(["swap", "execute", "batch_all"]);
   });
 
   it("sends nothing while an exit whose answer was lost may still land: the key at its nonce, finality within its mortality", async () => {

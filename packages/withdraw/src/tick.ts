@@ -28,11 +28,12 @@
 // does not count, and one to the key does not hide it. The exit on the PSM tier, the redeem or
 // the pool sale, is the key's own transaction on Asset Hub, so the key says it ran: past the
 // exit's nonce with its CASH gone. The success screen shows what the destination received: the
-// PSM's exact net, or else the gain measured on the destination (`received`). Nothing is followed
-// through block history: hosts serve the current head and nothing older, and a run that resumes
-// after a reload has no memory but the persisted state. A sale that misses its floor on Asset Hub
-// never shows on the destination: the program deposits what it still holds on the key's own
-// account there, and the key holding that much ends the run (`leftByMiss`).
+// PSM's exact net, or else the gain measured on the destination (`received`), unless the key is
+// that destination and pays on from it. Nothing is followed through block history: hosts serve
+// the current head and nothing older, and a run that resumes after a reload has no memory but
+// the persisted state. A sale that misses its floor on Asset Hub never shows on the destination:
+// the program deposits what it still holds on the key's own account there, and the key holding
+// that much ends the run (`leftByMiss`).
 //
 // BALANCE-DRIVEN AND RE-ENTRANT: every tick reads the key's CASH and PAS and acts at most once.
 // PAS on the key means the swap happened; the XCM is next; the XCM's CASH on the key's Asset Hub
@@ -269,8 +270,8 @@ export interface WithdrawTickInput {
   assetHubApi: AssetHubApi;
   /** The disposable key: its People SS58, its public key, and its signer. */
   key: { address: string; publicKeyHex: string; signer: PolkadotSigner };
-  /** The Asset Hub account that receives the funds, 32-byte public key hex: the key itself for a
-   *  provider rail, which pays the provider from it afterwards. */
+  /** The Asset Hub account that receives the funds, 32-byte public key hex: the key itself when
+   *  it pays a provider, or the withdrawal's own destination, from it afterwards. */
   destinationHex: string;
   /** The Asset Hub account a sale that misses its floor leaves its funds on, and that may claim
    *  what a program traps; defaults to the key. */
@@ -863,6 +864,14 @@ async function exitFromAssetHub(
   // The fee grows with the call's length, not its figures, so the key's whole balance stands in
   // for the amounts still unknown.
   const deliverTo = addressOf(input.destinationHex);
+  const poolExit = (cashIn: bigint, minOut: bigint) =>
+    buildPoolExit(assetHubApi, {
+      route,
+      cashIn,
+      minOut,
+      key: addressOf(key.publicKeyHex),
+      ...(toSelf ? {} : { deliverTo }),
+    });
   const probe: ExitCall =
     state.exit === "psm"
       ? buildRedeemBatch(assetHubApi, {
@@ -870,7 +879,7 @@ async function exitFromAssetHub(
           cashIn: onKey.cash,
           ...(toSelf ? {} : { deliverTo }),
         })
-      : buildPoolExit(assetHubApi, { route, cashIn: onKey.cash, minOut: onKey.cash, deliverTo });
+      : poolExit(onKey.cash, onKey.cash);
   const feeCash = await bounded(
     estimateRedeemFeeCash(assetHubApi, probe, key.address),
     input.tickTimeoutMs,
@@ -917,7 +926,7 @@ async function exitFromAssetHub(
     );
     net = lessHeadroom(quote, input.slippagePct);
     takes = cashIn;
-    exit = buildPoolExit(assetHubApi, { route, cashIn, minOut: net, deliverTo });
+    exit = poolExit(cashIn, net);
   }
   state.waitingSince = null;
   // The exit pays the stable: its net is what the withdrawal lands.

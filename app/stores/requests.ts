@@ -616,6 +616,8 @@ type WithdrawJob = {
   failure?: string;
   lastError?: string;
   lastTickAt?: number | null;
+  /** The job's key pays the destination itself, once the funds have landed on it. */
+  deliver?: unknown;
   state?: {
     fundsSeenAt?: number | null;
     waitingSince?: number | null;
@@ -624,7 +626,9 @@ type WithdrawJob = {
     /** What the destination received, base units of the landing asset, as a decimal string. */
     received?: unknown;
   };
-  leg?: { reading?: SwapStatusResult | null };
+  /** `paid` and `amount`: the key's payment is out, and what a delivery's sends, as a decimal
+   *  string. */
+  leg?: { reading?: SwapStatusResult | null; paid?: unknown; amount?: unknown };
   txs?: WithdrawJobView["txs"];
   /** A fiat sale's residue, once the provider was paid, or the whole key of a withdrawal that
    *  ended with its funds still on it. */
@@ -676,12 +680,19 @@ async function readWithdrawJobs(): Promise<Record<string, WithdrawJob>> {
   }
 }
 
+/** What the job's destination received: what the key sent it, once that transfer is out, where
+ *  the key pays it, and else what the worker read when the arrival was seen. */
+const receivedOf = (job: WithdrawJob): unknown => {
+  if (job.deliver !== true) return job.state?.received;
+  return job.leg?.paid === true ? job.leg.amount : undefined;
+};
+
 /** The withdrawal job as the record's reducer reads it. A sale's residue says whether its CASH
  *  reached the purse, from the funding job that carries it home. */
 function withdrawJobView(job: WithdrawJob, residueJob?: WorkerJob): WithdrawJobView {
   const reading = job.leg?.reading;
   const residue = job.residue;
-  const received = job.state?.received;
+  const received = receivedOf(job);
   return {
     phase: job.phase ?? "",
     // Jobs from before the rail leg carry no `landed`; for them the message was the whole job.

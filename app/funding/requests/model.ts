@@ -515,12 +515,13 @@ export function withdrawalRouteOf(sourceId: string | undefined): "crypto" | "car
 }
 
 /** The worker's steps between the payment and the arrival on Asset Hub. */
-export type SendingStep = Exclude<WithdrawStep, "await-cash" | "done">;
+export type SendingStep = Exclude<WithdrawStep, "await-cash" | "done"> | "deliver";
 export const SENDING_STEP_ORDER = {
   swap: 0,
   convert: 1,
   "await-arrival": 2,
   redeem: 3,
+  deliver: 4,
 } satisfies Record<SendingStep, number>;
 export const isSendingStep = (step: string): step is SendingStep =>
   Object.hasOwn(SENDING_STEP_ORDER, step);
@@ -729,8 +730,8 @@ export interface WithdrawJobView {
   phase: string;
   /** The whole job: the funds reached the destination, or the provider delivered. */
   done: boolean;
-  /** The message leg: the funds are on Asset Hub, on the destination or on the key for a
-   *  provider. */
+  /** The message leg: the funds are on Asset Hub, on the destination or on the key that pays on
+   *  from it. */
   landed: boolean;
   failure?: string;
   lastError?: string;
@@ -747,7 +748,8 @@ export interface WithdrawJobView {
    *  chose it from a hold. */
   exit?: "psm" | "pool";
   /** What the destination received, base units of the landing asset, read when the arrival was
-   *  seen: what a direct withdrawal's user got. Null until then. */
+   *  seen or, where the key pays the destination, what its transfer sent: what a direct
+   *  withdrawal's user got. Null until then. */
   received?: string | null;
   txs?: {
     call: "swap" | "withdraw" | "redeem" | "pool-exit" | "pay";

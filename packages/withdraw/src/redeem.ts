@@ -1,7 +1,7 @@
 // The PSM tier's second leg, signed by the key on Asset Hub once the XCM has landed the CASH on
-// its own account there: the redeem through the PSM, with the stable sent on to the destination
-// in the same batch, or the pool swap along CASH, PAS and the stable when the user chose the
-// pool from a hold. One local transaction either way, so a refusal reverts whole and the dry run
+// its own account there: the redeem through the PSM, or the pool swap along CASH, PAS and the
+// stable when the user chose the pool from a hold, with the stable sent on to the destination in
+// the same batch. One local transaction either way, so a refusal reverts whole and the dry run
 // names the PSM's own error, where a redeem inside the XCM could only fail an expectation after
 // the deposit stood.
 //
@@ -117,8 +117,22 @@ function transferAll(api: AssetHubApi, to: string, token: TokenSpec) {
   return api.tx.Assets.transfer_all({ id: token.assetHubId, dest, keep_alive: false });
 }
 
-/** `Psm.redeem` of `cashIn` for the stable at the frozen rate, wrapped in a `Utility.batch_all`
- *  with `Assets.transfer_all` of the stable to `deliverTo` when one is named. */
+type BatchedCall = Parameters<AssetHubApi["tx"]["Utility"]["batch_all"]>[0]["calls"][number];
+
+/** `exit`, which leaves the stable on the key, wrapped in a `Utility.batch_all` with
+ *  `Assets.transfer_all` of the stable to `deliverTo` when one is named. */
+function sentOn<Exit extends { decodedCall: BatchedCall }>(
+  api: AssetHubApi,
+  exit: Exit,
+  { route, deliverTo }: Pick<RedeemBatchArgs, "route" | "deliverTo">,
+) {
+  if (deliverTo === undefined) return exit;
+  const transfer = transferAll(api, deliverTo, STABLE_TOKENS[route.external]);
+  return api.tx.Utility.batch_all({ calls: [exit.decodedCall, transfer.decodedCall] });
+}
+
+/** `Psm.redeem` of `cashIn` for the stable at the frozen rate, sent on to `deliverTo` when one is
+ *  named (`sentOn`). */
 export function buildRedeemBatch(api: AssetHubApi, args: RedeemBatchArgs) {
   const redeem = api.tx.Psm.redeem({
     internal_asset: CASH,
@@ -126,30 +140,27 @@ export function buildRedeemBatch(api: AssetHubApi, args: RedeemBatchArgs) {
     internal_amount: args.cashIn,
     max_fee: args.route.feeRate,
   });
-  if (args.deliverTo === undefined) return redeem;
-  const transfer = transferAll(api, args.deliverTo, STABLE_TOKENS[args.route.external]);
-  return api.tx.Utility.batch_all({ calls: [redeem.decodedCall, transfer.decodedCall] });
+  return sentOn(api, redeem, args);
 }
 
-export interface PoolExitArgs {
-  route: PsmRoute;
-  /** The CASH the swap sells. */
-  cashIn: bigint;
+export interface PoolExitArgs extends RedeemBatchArgs {
   /** The least stable the swap must pay out, or it fails. */
   minOut: bigint;
-  /** The account the stable is paid to, SS58. */
-  deliverTo: string;
+  /** The key the swap pays the stable to, SS58. */
+  key: string;
 }
 
-/** The swap along CASH, PAS and the stable on Asset Hub's pools, paid to `deliverTo`. */
+/** The swap of `cashIn` along CASH, PAS and the stable on Asset Hub's pools, paid to the key and
+ *  sent on to `deliverTo` when one is named (`sentOn`). */
 export function buildPoolExit(api: AssetHubApi, args: PoolExitArgs) {
-  return api.tx.AssetConversion.swap_exact_tokens_for_tokens({
+  const swap = api.tx.AssetConversion.swap_exact_tokens_for_tokens({
     path: [CASH, NATIVE, stableLocation(args.route.external)],
     amount_in: args.cashIn,
     amount_out_min: args.minOut,
-    send_to: args.deliverTo,
+    send_to: args.key,
     keep_alive: false,
   });
+  return sentOn(api, swap, args);
 }
 
 /** What `cashIn` sells for in the stable along the two hops, now. */

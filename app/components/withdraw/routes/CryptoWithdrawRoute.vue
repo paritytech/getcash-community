@@ -176,10 +176,10 @@ async function estimate(picked: WithdrawDestination, base: bigint): Promise<Esti
       : psmReserved(requests.openWithdrawals, picked.landing);
   const sale = await live.chooseWithdrawRoute(base, picked.landing, reserved);
   try {
-    // What the sale lands on Asset Hub in the token's decimals. Its fees are taken in CASH before
-    // the sale, so the drill-in shows them as CASH.
+    // What the destination receives in the token's decimals. The sale's fees are taken in CASH
+    // before it, so the drill-in shows them as CASH.
     const [units, feesCash] = await Promise.all([
-      live.quoteDirectReceive(base, sale),
+      live.quoteDirectDelivery(base, sale),
       live.directFeesCash(sale),
     ]);
     const landing = depositTokenOf(sale);

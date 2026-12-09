@@ -66,7 +66,6 @@ const usdtSale = {
   feeRate: 1000,
   channel: { ...dotSale.channel, amount: "25000000" },
 };
-const handoff = { id: "funding-sell-1", address: DEPOSIT, openedAt: 1, expiresAt: 0 };
 const exact = () => ({ nonce: 0, inFlight: true, balanceBefore: "25300000", rejections: 0 });
 
 describe("a direct sale's provider and payment", () => {
@@ -89,7 +88,7 @@ describe("a direct sale's provider and payment", () => {
 
   it("pays a sale of USDT in USDT and reads the key's USDT", async () => {
     const { payRailExact } = await import("../worker/src/providers.js");
-    await payRailExact(usdtSale, handoff, 25_000_000n, exact());
+    await payRailExact(usdtSale, DEPOSIT, 25_000_000n, exact());
     const [input] = mocks.payExactOnce.mock.calls[0]!;
     expect(input).toMatchObject({
       to: DEPOSIT,
@@ -104,7 +103,7 @@ describe("a direct sale's provider and payment", () => {
 
   it("pays a sale of PAS in PAS, as it always has", async () => {
     const { payRailExact } = await import("../worker/src/providers.js");
-    await payRailExact(dotSale, handoff, 234_521_000_000n, exact());
+    await payRailExact(dotSale, DEPOSIT, 234_521_000_000n, exact());
     const [input] = mocks.payExactOnce.mock.calls[0]!;
     expect(input).toMatchObject({ token: TOKENS.PAS, signOptions: { at: "0xbest" } });
     await input.readKey();

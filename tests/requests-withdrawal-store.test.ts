@@ -267,6 +267,42 @@ describe("requests store: withdrawals", () => {
     expect(await stored(REF)).toMatchObject({ status: { kind: "sent" } });
   });
 
+  it("keeps a withdrawal whose key pays the destination converting while the funds are on the key, and sent with what the key sent", async () => {
+    const seenAt = FIXTURE_NOW - 60_000;
+    const delivering = (overrides: Record<string, unknown>) =>
+      job({
+        deliver: true,
+        landed: true,
+        state: { fundsSeenAt: seenAt, submitted: true, received: "43151334329" },
+        ...overrides,
+      });
+    await seed([withdrawal()], {
+      [SESSION]: delivering({ phase: "deliver", leg: { paid: false } }),
+    });
+    const requests = useRequestsStore();
+    await requests.reconcile("boot");
+    expect(requests.get(REF)).toMatchObject({
+      status: { kind: "converting", at: FIXTURE_NOW, step: "deliver" },
+    });
+    expect(requests.get(REF)!.witnesses.worker).not.toHaveProperty("received");
+
+    await storage.write(
+      WITHDRAW_JOBS_KEY,
+      JSON.stringify({
+        [SESSION]: delivering({
+          phase: "done",
+          done: true,
+          leg: { paid: true, amount: "43041334329" },
+        }),
+      }),
+    );
+    await requests.reconcile("refresh");
+    expect(requests.get(REF)).toMatchObject({
+      status: { kind: "sent", at: FIXTURE_NOW },
+      witnesses: { worker: { done: true, received: "43041334329" } },
+    });
+  });
+
   it("gives a withdrawal job the surface never recorded a record from the hand-off it keeps", async () => {
     await seed([], { [SESSION]: job({ phase: "swap", state: { fundsSeenAt: STARTED + 1_000 } }) });
     const requests = useRequestsStore();

@@ -35,7 +35,7 @@ const WAITING_FOR_ROOM = "Waiting for room to redeem your CASH. It will continue
 function phaseText(record: WithdrawalRecord, index: number): string {
   const { route } = record;
   if (route === "crypto") {
-    // The direct rail delivers with the arrival itself: nothing is exchanged.
+    // The direct rail has no provider: its arrival ends with the funds on the destination.
     return index === 0 ? CONVERTING : `Sending your ${record.destination.asset} to your wallet`;
   }
   switch (index) {

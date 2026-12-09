@@ -222,6 +222,14 @@ const EXIT_OPTIONS = {
   nonce: 0,
   mortality: { mortal: true, period: PAY_MORTAL_PERIOD },
 };
+/** The exit's second call: everything the key holds of USDT, sent on to the destination. */
+const USDT_SENT_ON = {
+  type: "Assets",
+  value: {
+    type: "transfer_all",
+    value: { id: USDT_ID, dest: { type: "Id", value: LANDING_SS58 }, keep_alive: false },
+  },
+};
 /** What 10 CASH on the key leaves for the exit once the fee's margin (3,577) and the account's
  *  minimum (1) stay behind. */
 const CASH_IN = 9_996_422n;
@@ -264,17 +272,7 @@ describe("the worker's redeem step", () => {
                 },
               },
             },
-            {
-              type: "Assets",
-              value: {
-                type: "transfer_all",
-                value: {
-                  id: USDT_ID,
-                  dest: { type: "Id", value: LANDING_SS58 },
-                  keep_alive: false,
-                },
-              },
-            },
+            USDT_SENT_ON,
           ],
         },
         options: EXIT_OPTIONS,
@@ -394,14 +392,25 @@ describe("the worker's redeem step", () => {
     await engine.tickAllWithdraw();
     expect(mocks.submits).toEqual([
       {
-        pallet: "AssetConversion",
-        name: "swap_exact_tokens_for_tokens",
+        pallet: "Utility",
+        name: "batch_all",
         args: {
-          path: [TOKENS.CASH.location, TOKENS.PAS.location, TOKENS.USDT.location],
-          amount_in: CASH_IN,
-          amount_out_min: 3_608_708n,
-          send_to: LANDING_SS58,
-          keep_alive: false,
+          calls: [
+            {
+              type: "AssetConversion",
+              value: {
+                type: "swap_exact_tokens_for_tokens",
+                value: {
+                  path: [TOKENS.CASH.location, TOKENS.PAS.location, TOKENS.USDT.location],
+                  amount_in: CASH_IN,
+                  amount_out_min: 3_608_708n,
+                  send_to: KEY_SS58,
+                  keep_alive: false,
+                },
+              },
+            },
+            USDT_SENT_ON,
+          ],
         },
         options: EXIT_OPTIONS,
       },

@@ -34,6 +34,7 @@ import {
   DEFAULT_WITHDRAW_SLIPPAGE_PCT,
   estimateDirectFeesCash,
   estimateRedeemFeeCash,
+  exactPaymentCost,
   exactPaymentFloor,
   PASEO_PEOPLE_POOL_ACCOUNT,
   PEOPLE_NATIVE,
@@ -278,6 +279,18 @@ export async function quoteDirectReceive(amount: bigint, sale: ConversionRoute):
   return stable;
 }
 
+/** What a direct withdrawal of `amount` CASH through `sale` brings to its destination, base units
+ *  of the asset it lands: what the sale lands on the key, less what the key's transfer on to the
+ *  destination costs it. The PSM tier's batch pays the destination itself, so what it lands is the
+ *  figure. 0 when nothing lands or the cost takes all of it. */
+export async function quoteDirectDelivery(amount: bigint, sale: ConversionRoute): Promise<bigint> {
+  const now = await saleNow(amount, sale);
+  if (now === null) return 0n;
+  if (sale.tier === "psm") return now.expected;
+  const cost = await paymentCost(now.api, now.expected, depositTokenOf(sale));
+  return now.expected > cost ? now.expected - cost : 0n;
+}
+
 // A fiat sale promises its provider an exact figure before the seller's KYC and pays it after, out
 // of a sale on Asset Hub that only runs then. On the pool tier that sale is held to the program's
 // floor of DEFAULT_WITHDRAW_SLIPPAGE_PCT below the quote of its moment, so the figure is what the
@@ -358,16 +371,8 @@ export interface MeldSaleSize {
 
 /** What paying `amount` of `token` out of the key costs beyond the amount, as the worker holds
  *  the sale to it: the transfer's fee with its headroom and what the key keeps to stay alive. */
-async function paymentCost(api: AssetHubApi, amount: bigint, token: TokenSpec): Promise<bigint> {
-  const floor = await exactPaymentFloor(
-    api,
-    FEE_ESTIMATE_ACCOUNT,
-    FEE_ESTIMATE_ACCOUNT,
-    amount,
-    token,
-  );
-  return floor - amount;
-}
+const paymentCost = (api: AssetHubApi, amount: bigint, token: TokenSpec): Promise<bigint> =>
+  exactPaymentCost(api, FEE_ESTIMATE_ACCOUNT, FEE_ESTIMATE_ACCOUNT, amount, token);
 
 /** The figure a sale of `amount` CASH through `sale` promises its provider, in the sale's token,
  *  and what it should send back. Throws when nothing is left for the figure. */

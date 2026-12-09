@@ -27,8 +27,9 @@ vi.mock("@getsome/withdraw", async (importOriginal) => ({
   estimateDirectFeesCash: async () => 450_000n,
 }));
 
-/** A pool where one CASH unit sells for two planck, and the reverse; the redeem's dispatch fee
- *  and the floors a redeem is held to as Asset Hub states them. */
+/** A pool where one CASH unit sells for two planck, and the reverse; the dispatch fees of the
+ *  redeem and of a transfer, and the floors a redeem and an account are held to as Asset Hub
+ *  states them. */
 vi.mock("../lib/host-chain", () => ({
   ASSET_HUB: "asset-hub",
   PEOPLE: "people",
@@ -44,11 +45,16 @@ vi.mock("../lib/host-chain", () => ({
             native / 2n,
         },
       },
-      tx: { Psm: { redeem: () => ({ getEstimatedFees: async () => 100_000n }) } },
+      tx: {
+        Psm: { redeem: () => ({ getEstimatedFees: async () => 100_000n }) },
+        Balances: { transfer_keep_alive: () => ({ getEstimatedFees: async () => 400_000n }) },
+        Assets: { transfer_keep_alive: () => ({ getEstimatedFees: async () => 400_000n }) },
+      },
       query: {
         Assets: { Asset: { getValue: async () => ({ min_balance: 70_000n }) } },
         Psm: { Psm: { getValue: async () => ({ min_swap_amount: 1_000_000n }) } },
       },
+      constants: { Balances: { ExistentialDeposit: async () => 1_000_000n } },
     }),
   }),
 }));
@@ -57,6 +63,7 @@ import {
   chooseWithdrawRoute,
   directFundable,
   directMinLanding,
+  quoteDirectDelivery,
   quoteDirectReceive,
   withdrawHandoff,
 } from "../lib/withdraw-live";
@@ -81,6 +88,18 @@ describe("what a direct withdrawal lands per token", () => {
     // account's minimum take.
     expect(await quoteDirectReceive(400_000n, { tier: "dotusd" })).toBe(0n);
     expect(await quoteDirectReceive(450_000n + KEPT_ON_KEY, PSM)).toBe(0n);
+  });
+
+  it("brings the destination what lands less the key's transfer on to it, and all of what the PSM's batch pays", async () => {
+    const amount = 21_000_000n;
+    const sold = amount - 450_000n;
+    // The transfer's fee with its quarter of headroom, and the existential deposit.
+    expect(await quoteDirectDelivery(amount, { tier: "pool" })).toBe(
+      sold * 2n - 500_000n - 1_000_000n,
+    );
+    // The same fee at the pool's price, and the asset's min_balance.
+    expect(await quoteDirectDelivery(amount, { tier: "dotusd" })).toBe(sold - 250_000n - 70_000n);
+    expect(await quoteDirectDelivery(amount, PSM)).toBe(await quoteDirectReceive(amount, PSM));
   });
 
   it("holds the worker to the figure less its 1% floor and the 0.5% margin, on every tier, and the hand-off carries it", () => {

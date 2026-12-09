@@ -106,24 +106,33 @@ withdrawal to an address that has waited fifteen minutes is held. A refusal that
 clear, the pair paused three times over, or once the fee moved past the quoted rate or an amount
 the pallet will not take, holds the withdrawal too, with the CASH safe on the key. The journey then
 offers "Try again", which starts the count and the wait over, and "Sell on the pool", one swap
-from CASH through PAS to USDT paid to the same destination; the worker never takes the pool by
+from CASH through PAS to USDT, sent on to the same destination; the worker never takes the pool by
 itself. The pool is priced again at the tap, and the page shows the new figure instead of switching
 when the least it had shown no longer holds; a pool sale that cannot land that least sells nothing,
 and the withdrawal is held again with the PSM as its exit.
-Arrival is a balance read at the head, like every other read in the engine: the destination's
-balance in the landing token is read just before the XCM leaves, and the run is done once it has
-grown by what the Asset Hub dry run said would land. On the PSM tier the exit, the redeem or the
-pool sale, is the key's own transaction on Asset Hub, so the key says it ran: past the exit's
-nonce with its CASH gone. The success screen shows what the destination received, net of the
-fees: the PSM's net, which is exact, or else the gain measured on the destination, falling back to
-the dry run's figure or the exit's floor when that gain also holds someone else's deposit. Every
+On every other tier a withdrawal to an address lands on the key's own Asset Hub account too, and
+the key sends the funds on with one top-level `transfer_keep_alive`, so the destination is paid
+by a signed transfer: everything the key holds but the transfer's fee and what keeps its account
+alive, as soon as the landing shows at the best block, at one nonce, so it never goes out twice.
+A transfer the chain refuses three times, or one not out within the run's bound, fails the
+withdrawal, and "Try again" sends it.
+Arrival is a balance read at the head, like every other read in the engine: the balance of the
+account the XCM lands on is read in the landing token just before the XCM leaves, and the arrival
+is seen once it has grown by what the Asset Hub dry run said would land. On the PSM tier the exit,
+the redeem or the pool sale, is the key's own transaction on Asset Hub, so the key says it ran:
+past the exit's nonce with its CASH gone. The success screen shows what the destination received,
+net of the fees: what the key sent on, or on the PSM tier the PSM's net, which is exact, and for
+its pool sale the gain measured on the destination, falling back to the exit's floor when that
+gain also holds someone else's deposit. Every
 read is
 at the best block, as on the top-up, and each transaction counts as sent once a best block holds
 it. A best block can still be replaced, so the block each transaction was seen in is kept, number
 and hash, and the worker ticks the job on after it is done until the finalized chain is past that
 block: a block that stands is let go, and one that was replaced takes its transaction back, which
 then goes out again. The provider is paid only once the blocks before the payment are final, and
-what a sale leaves on its key goes home only once the payment's own block is. Hosts serve
+what a sale leaves on its key goes home only once the payment's own block is. The key's transfer
+to an address does not wait for them: a withdrawal whose transfer is replaced is live again.
+Hosts serve
 the current head and nothing older, so nothing follows block history. `@getsome/withdraw` holds
 the program, the sizing, the redeem and the tick; `worker/src/withdraw-engine.js` drives it.
 

@@ -1,7 +1,7 @@
 // The providers this worker can follow, and the hand that pays them. The channel itself is
 // opened on the page, and arrives with the hand-off; here a provider is only asked how the sale
 // behind it is going, one fetch per tick. Meld carries the fiat destinations; a crypto withdrawal
-// lands on Asset Hub with the message alone and needs no provider.
+// needs no provider, and where its key pays the destination it does so with the same hand.
 
 import { NETWORK } from "@getsome/core";
 import { depositTokenOf, recordedRoute } from "@getsome/funding";
@@ -130,12 +130,12 @@ async function seedExactNonce(exact, readKey) {
 }
 
 /**
- * Pays the channel exactly `amount` of the token the sale landed from the key on Asset Hub, at the
- * nonce `exact` keeps. Resolves once the payment is on chain. `hooks.onBeforeSubmit` runs before
- * the broadcast, so the driver can persist the attempt; `hooks.onTx` takes the transaction as it
- * lands.
+ * Pays `to`, a sale's channel or a delivery's destination, exactly `amount` of the token the sale
+ * landed from the key on Asset Hub, at the nonce `exact` keeps. Resolves once the payment is on
+ * chain. `hooks.onBeforeSubmit` runs before the broadcast, so the driver can persist the attempt;
+ * `hooks.onTx` takes the transaction as it lands.
  */
-export async function payRailExact(record, handoff, amount, exact, hooks = {}) {
+export async function payRailExact(record, to, amount, exact, hooks = {}) {
   const key = await keypairFor(record.label);
   const token = depositTokenOf(recordedRoute(record));
   const client = await connectChain(record.assetHubGenesis, "asset hub");
@@ -148,9 +148,10 @@ export async function payRailExact(record, handoff, amount, exact, hooks = {}) {
       {
         assetHubApi,
         key: { address: key.address, signer: key.signer },
-        to: handoff.address,
+        to,
         amount,
         token,
+        emptiesKey: record.deliver === true,
         tickTimeoutMs: DEFAULT_WITHDRAW_TICK_TIMEOUT_MS,
         submitTimeoutMs: DEFAULT_WITHDRAW_SUBMIT_TIMEOUT_MS,
         signOptions: { at: anchor.hash },
@@ -181,6 +182,7 @@ export async function exactPaymentOut(record, amount, exact) {
       {
         assetHubApi,
         amount,
+        emptiesKey: record.deliver === true,
         tickTimeoutMs: DEFAULT_WITHDRAW_TICK_TIMEOUT_MS,
         readKey: () => readAssetHubAccount(assetHubApi, record.keyPublicKeyHex, token),
         readFinalizedNumber: async () => (await client.getFinalizedBlock()).number,
@@ -193,7 +195,7 @@ export async function exactPaymentOut(record, amount, exact) {
 }
 
 /**
- * What became of the key's payment to the channel, seen in a best block: "final" once Asset Hub's
+ * What became of the key's payment, seen in a best block: "final" once Asset Hub's
  * finalized chain holds that block, or shows the payment's effect in another; "pending" while it
  * is not past that block, or while the payment shows only at the best head; "gone" when it shows
  * nowhere, and the key pays again. A block that was replaced, or one too old for the chain to

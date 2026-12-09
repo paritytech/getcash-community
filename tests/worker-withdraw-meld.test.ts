@@ -314,8 +314,8 @@ describe("the worker's side of a fiat sale", () => {
     await engine.tickAllWithdraw();
     expect(mocks.channel).toHaveBeenCalledWith("funding-sell-1");
     expect(mocks.payRailExact).toHaveBeenCalledTimes(1);
-    const [, paidHandoff, paidAmount, exact] = mocks.payRailExact.mock.calls[0]!;
-    expect(paidHandoff).toMatchObject({ id: "funding-sell-1", address: DEPOSIT });
+    const [, paidTo, paidAmount, exact] = mocks.payRailExact.mock.calls[0]!;
+    expect(paidTo).toBe(DEPOSIT);
     expect(paidAmount).toBe(BigInt(AMOUNT));
     expect(exact).toMatchObject({ nonce: 0 });
     expect(storedJob().leg.paid).toBe(true);
@@ -1564,7 +1564,7 @@ describe("a sale on the PSM tier, in USDT", () => {
     const job = psmJob();
     // The key's first signature on Asset Hub, as the scripted account reports its nonce.
     const exact = { nonce: 1, inFlight: false, balanceBefore: null, anchor: null, rejections: 0 };
-    await providers.payRailExact(job, job.leg.handoff, USDT_AMOUNT, exact);
+    await providers.payRailExact(job, job.leg.handoff.address, USDT_AMOUNT, exact);
     expect(mocks.submits).toEqual([
       {
         args: { id: 1984, target: { type: "Id", value: DEPOSIT }, amount: USDT_AMOUNT },
@@ -1586,7 +1586,7 @@ describe("a sale on the PSM tier, in USDT", () => {
     const job = psmJob();
     mocks.keyNonce = 2;
     const exact = { nonce: 0, inFlight: false, balanceBefore: null, anchor: null, rejections: 0 };
-    await providers.payRailExact(job, job.leg.handoff, USDT_AMOUNT, exact);
+    await providers.payRailExact(job, job.leg.handoff.address, USDT_AMOUNT, exact);
     expect(mocks.submits).toHaveLength(1);
     expect(mocks.submits[0]!.options).toMatchObject({ nonce: 2 });
     expect(exact).toMatchObject({ nonce: 2, inFlight: true, balanceBefore: "27000000" });
