@@ -95,7 +95,7 @@ export const SCREENS = [
   "top-up.pending",
   "top-up.history",
   "top-up.card",
-  "top-up.card.widget",
+  "top-up.card.provider-page",
   "top-up.bank",
   "top-up.token",
   "top-up.deposit",

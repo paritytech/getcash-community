@@ -81,6 +81,9 @@ export const DEPOSIT_EXPIRED_REASON = "Channel expired";
  *  the request's own address and a retry re-runs the mint. */
 export const FUNDING_HELD_REASON =
   "CASH can't be minted right now. Your funds are safe at this request's deposit address; try again later.";
+/** A direct deposit's wait on the pool's price stopped, by the buyer or with the deposit window: the
+ *  deposit stays on the request's own address and a retry goes on waiting. */
+export const FUNDING_PAUSED_REASON = "This top-up is paused.";
 /** Window for the purse's payment to reach a withdrawal's key before the request expires. */
 export const PAYMENT_WINDOW_MS = 1_800_000;
 /** How long a fiat sale waits for its purse to be asked, through the seller's KYC and after the
@@ -170,9 +173,9 @@ export interface DepositMismatchState {
   at: number;
 }
 
-/** What a request becomes when the buyer continues with a mismatched deposit: the CASH that
- *  arrived converts to, the token and amount that arrived as its new deposit, and the route and
- *  hand-off that convert it. */
+/** What a request becomes when the buyer continues with the deposit on its account, a
+ *  mismatched one or one the price no longer covers: the CASH it converts to, the token and
+ *  amount on the account as its new deposit, and the route and hand-off that convert it. */
 export interface AcceptedDepositTerms {
   amountHuman: string;
   asset: string;
@@ -205,6 +208,15 @@ export interface WorkerHandoffPayload {
    *  worker's gate does not count it, so the page takes it back out of the ask to find that gate.
    *  Absent when nothing was added, as on a payload from before it was recorded. */
   keepAliveNative?: string;
+  /** Native pool tier only: what rounding the ask up to its second decimal added to it. The
+   *  worker's gate does not count it either, so the page takes it back out with
+   *  `keepAliveNative`. Absent when nothing was added, as on a payload from before it was
+   *  recorded. */
+  askRoundingNative?: string;
+  /** A direct deposit only: the worker claims exactly `settleAmount` when the CASH that lands is
+   *  less than two cents over it, and every whole cent otherwise. Absent on any other top-up and
+   *  on a payload from before it was recorded, whose claims take every whole cent. */
+  exactClaim?: true;
   /** The conversion tier decided at quote time and frozen here; the worker consumes it and never
    *  re-decides. A payload from before tiers were recorded is a pool one. */
   tier: ConversionRoute["tier"];
@@ -317,6 +329,9 @@ export interface WorkerJobView {
   /** The PSM's refusals of the mint so far, when there were any; the third holds the job. */
   psmRefusals?: number;
   depositSeen?: DepositInBlock;
+  /** Since when the worker has found money on the deposit's account short of the pool's price,
+   *  while it waits on it. */
+  priceWaitSince?: number;
   /** When the conversion first passed its dry run, and its transaction once converted. */
   conversion?: { preparedAt: number; converted?: ConvertedTx };
   /** The trap the program left on People and the claim's progress, once the worker found one. */
@@ -372,6 +387,8 @@ export interface TopUpRecord {
    *  concluded journey names it, and a refund is theirs to trace. */
   meldServiceProvider?: string;
   meldSubmittedAt?: number;
+  /** When the provider sent the buyer back from its page. Says nothing about a payment. */
+  meldReturnedAt?: number;
   /** Demo only: when Skip was pressed, so a re-open never offers Skip again for this request. */
   depositSkippedAt?: number;
   depositAddress?: string;
@@ -416,14 +433,22 @@ export interface TopUpRecord {
    *  never reports gone: it left, as the worker's `depositLeftAt` says of one it counted. Cleared
    *  once money is read on the account again. */
   depositDroppedAt?: number;
+  /** Direct deposits only: when a retry read the account empty in every direct token with nothing
+   *  sent on. A sighting the worker's job kept from before is not money on the account. */
+  depositTakenBackAt?: number;
   conversionPreparedAt?: number;
   converted?: ConvertedTx;
   claimRegisteredAt?: number;
+  /** What the worker registered the latest claim attempt for, base units, known before the host's
+   *  word on it. A later attempt, or the claim sized again, replaces it. */
+  claimAmount?: string;
   /** Kept from the trap on: the worker's facts about it, and the fee's payment. */
   recovery?: TopUpRecovery;
   status: RequestStatus;
   rail: RailState;
   failure?: RequestFailure;
+  /** How many times the buyer tried again after a failure. */
+  retries?: number;
   witnesses: {
     core?: { phase: PaymentPhase; at: number };
     /** The host's word on the recovery fee's payment. */
@@ -441,6 +466,8 @@ export interface TopUpRecord {
           fundsSeenAt: number | null;
           /** When the deposit left the best chain, while the latest read has it away. */
           depositLeftAt?: number;
+          /** The job's `priceWaitSince`, while the latest read has it waiting on the price. */
+          priceWaitSince?: number;
           lastTickAt: number | null;
           /** The job's `workedMs` and its claim's, as the latest read gave them. */
           workedMs?: number;
@@ -488,12 +515,13 @@ export function withdrawalRouteOf(sourceId: string | undefined): "crypto" | "car
 }
 
 /** The worker's steps between the payment and the arrival on Asset Hub. */
-export type SendingStep = Exclude<WithdrawStep, "await-cash" | "done">;
+export type SendingStep = Exclude<WithdrawStep, "await-cash" | "done"> | "deliver";
 export const SENDING_STEP_ORDER = {
   swap: 0,
   convert: 1,
   "await-arrival": 2,
   redeem: 3,
+  deliver: 4,
 } satisfies Record<SendingStep, number>;
 export const isSendingStep = (step: string): step is SendingStep =>
   Object.hasOwn(SENDING_STEP_ORDER, step);
@@ -522,12 +550,15 @@ export type WithdrawalFailureKind =
   | "payment-failed"
   | "rejected"
   | "timeout"
-  /** The PSM refused the redeem three times with room for it; the CASH is still on the key. */
+  /** The PSM refused the redeem three times with room for it, or had no room for it for as long
+   *  as the worker waits, or the pool chosen instead could not land its minimum; the CASH is
+   *  still on the key. */
   | "held"
   | "expired"
   | "unknown"
   | "deposit-rejected"
-  /** The price moved past what a sale promised its provider; the CASH is still on the key. */
+  /** The price moved past what the withdrawal is held to: what a sale promised its provider, or
+   *  the least a crypto withdrawal's destination may receive. The key's funds go home. */
   | "unfundable"
   /** Whether the provider was paid cannot be told from the chain; nothing more is sent. */
   | "unresolved"
@@ -596,6 +627,10 @@ export interface WithdrawalHandoffPayload {
   tier: ConversionRoute["tier"];
   external?: Stable;
   feeRate?: number;
+  /** A direct withdrawal only: the least the destination may receive, base units of the asset it
+   *  lands, from the figure the user confirmed. The worker refuses the withdrawal rather than
+   *  land less, and the funds go home. */
+  minLanding?: string;
   assetHubGenesis: string;
   peopleGenesis: string;
   peopleParaId: number;
@@ -674,6 +709,8 @@ export interface MeldSale {
   /** The adapter's last word on the sale, and the provider's own. */
   status?: string;
   providerStatus?: string;
+  /** When the provider sent the seller back from its page. */
+  returnedAt?: number;
 }
 
 /** One read of a sale as the adapter reports it. */
@@ -684,6 +721,8 @@ export interface MeldSaleReading {
   /** The provider named another address, or restated the amount or asset, after the deposit it
    *  disclosed. */
   depositConflictAt?: number;
+  /** When the provider sent the seller back to the adapter's return page. */
+  buyerReturnedAt?: number;
 }
 
 /** What the store extracts from one withdrawal job in the worker's blob. */
@@ -691,15 +730,15 @@ export interface WithdrawJobView {
   phase: string;
   /** The whole job: the funds reached the destination, or the provider delivered. */
   done: boolean;
-  /** The message leg: the funds are on Asset Hub, on the destination or on the key for a
-   *  provider. */
+  /** The message leg: the funds are on Asset Hub, on the destination or on the key that pays on
+   *  from it. */
   landed: boolean;
   failure?: string;
   lastError?: string;
   fundsSeenAt: number | null;
   lastTickAt: number | null;
   /** Since when the PSM has had no room for the redeem; the worker waits, off its clock, and
-   *  the journey shows the ordinary status. Diagnostics only. */
+   *  the journey says so. */
   waitingSince?: number | null;
   /** PSM refusals of the redeem with room for it, towards the hold. */
   psmRefusals?: number;
@@ -709,7 +748,8 @@ export interface WithdrawJobView {
    *  chose it from a hold. */
   exit?: "psm" | "pool";
   /** What the destination received, base units of the landing asset, read when the arrival was
-   *  seen: what a direct withdrawal's user got. Null until then. */
+   *  seen or, where the key pays the destination, what its transfer sent: what a direct
+   *  withdrawal's user got. Null until then. */
   received?: string | null;
   txs?: {
     call: "swap" | "withdraw" | "redeem" | "pool-exit" | "pay";
@@ -720,18 +760,19 @@ export interface WithdrawJobView {
   }[];
   /** The provider's latest word on the sale, once the worker has paid it. */
   rail?: SwapStatusResult;
-  /** A fiat sale only: what the sale left on the key once the provider was paid, planck, and its
-   *  way home as CASH. */
+  /** What a fiat sale left on the key once the provider was paid, planck, and its way home as
+   *  CASH; or the whole key of a withdrawal that ended with its funds still on it. */
   residue?: WithdrawalResidue;
 }
 
-/** What a fiat sale left on its key: sent home as CASH through the funding engine, or kept on
+/** What a withdrawal left on its key: sent home as CASH through the funding engine, or kept on
  *  the key when too small to be worth the fees of the way back. */
 export interface WithdrawalResidue {
   /** Planck left on the key once the provider was paid; absent for a whole return. */
   amount?: string;
   returning: boolean;
-  /** The sale ended before the provider was paid, and everything the key held goes home. */
+  /** The withdrawal ended with its funds still on the key, a sale before its provider was paid or
+   *  a crypto withdrawal that could not land its minimum, and everything the key held goes home. */
   whole?: boolean;
   /** The CASH it came back as reached the purse. */
   returned?: boolean;
@@ -782,7 +823,7 @@ export interface WithdrawalRecord {
   failure?: WithdrawalFailure;
   /** A fiat sale only: the provider's order behind the rail. */
   sale?: MeldSale;
-  /** A fiat sale only: what it left on the key, once the worker reported it. */
+  /** What the withdrawal left on the key, once the worker reported it. */
   residue?: WithdrawalResidue;
   /** Base units of CASH the key was seen holding, once seen. */
   paidAmount?: string;
@@ -802,6 +843,9 @@ export interface WithdrawalRecord {
           /** What the destination received, as the worker reported it
            *  (`WithdrawJobView.received`). */
           received?: string;
+          /** Since when the worker has waited for the PSM's room
+           *  (`WithdrawJobView.waitingSince`). */
+          waitingSince?: number;
         }
       | { known: false; at: number };
     host?: { status: HostPaymentStatus; at: number };
@@ -832,6 +876,8 @@ export type Observation =
       provider: "meld";
       result: SwapStatusResult;
       delayed?: boolean;
+      /** When the provider sent the buyer back to the adapter's return page. */
+      buyerReturnedAt?: number;
     }
   | { source: "provider"; at: number; provider: "meld"; unreachable: true }
   | { source: "provider"; at: number; provider: "meld"; gone: true; message: string }
@@ -857,6 +903,9 @@ export type Observation =
   /** The buyer took the mismatch sheet's offer: the request now asks for what arrived and pays
    *  out what that converts to. */
   | { source: "user"; at: number; event: "deposit-accepted"; terms: AcceptedDepositTerms }
+  /** A retry found the account of a direct deposit that failed in its conversion empty, with
+   *  nothing sent on: the buyer moved the deposit out, and the top-up ends as expired. */
+  | { source: "user"; at: number; event: "deposit-taken-back" }
   // Withdrawal observations. The worker's withdrawal job, the key's CASH on People, the host's
   // word on the payment, and the surface's own prompt, stamped with its id before it goes out.
   | { source: "worker"; at: number; withdrawJob: WithdrawJobView | null }
@@ -911,8 +960,8 @@ export const isDirectDeposit = (record: Pick<TopUpRecord, "ref">): boolean =>
 /**
  * The balance at which a direct deposit counts as arrived: the figure the worker converts at, not
  * the ask. The fixed-rate tiers and the stable pool carry it on the hand-off. The native pool's
- * gate is the live quote plus the fee native, so it is the ask with its headroom and what it
- * carries for a burner the chain keeps open taken back out.
+ * gate is the live quote plus the fee native, so it is the ask with its headroom, what it
+ * carries for a burner the chain keeps open and what rounding it up added taken back out.
  */
 export function directDepositGate(record: Pick<TopUpRecord, "deposit" | "handoff">): bigint {
   const asked = BigInt(record.deposit?.amount ?? "0");
@@ -920,7 +969,8 @@ export function directDepositGate(record: Pick<TopUpRecord, "deposit" | "handoff
   if (handoff?.quotedDeposit !== undefined) return BigInt(handoff.quotedDeposit);
   if (handoff !== undefined && handoff.tier === "pool" && handoff.external === undefined) {
     const keep = BigInt(handoff.keepNativeForFees);
-    const carried = keep + BigInt(handoff.keepAliveNative ?? "0");
+    const carried =
+      keep + BigInt(handoff.keepAliveNative ?? "0") + BigInt(handoff.askRoundingNative ?? "0");
     if (asked > carried) {
       return (
         keep + ((asked - carried) * 10_000n) / BigInt(Math.round((100 + DIRECT_SLIPPAGE_PCT) * 100))
@@ -1059,7 +1109,7 @@ export const railSawPayment = (record: Pick<TopUpRecord, "rail">): boolean =>
   record.rail.stage === "delivered";
 
 /** The buyer has paid: the rail reports the deposit at or past `received`, or the buyer finished
- *  the provider's widget. Such a request never expires, however long the funds take to land. */
+ *  on the provider's page. Such a request never expires, however long the funds take to land. */
 export const buyerPaid = (record: Pick<TopUpRecord, "rail" | "meldSubmittedAt">): boolean =>
   railSawPayment(record) || record.meldSubmittedAt !== undefined;
 
@@ -1071,6 +1121,47 @@ export function depositLeftAtOf(
   const worker = record.witnesses.worker;
   if (worker?.known !== true) return undefined;
   return worker.depositLeftAt ?? record.depositDroppedAt;
+}
+
+/** The worker's stamp of when it first held the deposit for the pool's price, which a job that
+ *  failed on that wait keeps. The worker stamps any money on the account, a direct deposit short
+ *  of the amount asked included, so its word counts only once the record took the deposit: not
+ *  while the deposit is awaited, nor on a record that ended there. */
+export function priceWaitStampOf(
+  record: Pick<TopUpRecord, "status" | "failure" | "witnesses">,
+): number | undefined {
+  const worker = record.witnesses.worker;
+  if (worker?.known !== true || topUpRankOf(record) === 0) return undefined;
+  return worker.priceWaitSince;
+}
+
+/** Since when the worker has held the deposit for the pool's price, while it does: a top-up that
+ *  failed waits no longer, whatever its job kept. */
+export const priceWaitSinceOf = (
+  record: Pick<TopUpRecord, "status" | "failure" | "witnesses">,
+): number | undefined => (record.status.kind === "failed" ? undefined : priceWaitStampOf(record));
+
+/** A direct deposit whose wait on the pool's price the worker stopped with the deposit still on
+ *  its account: the buyer asked for it back, or the deposit window ended the wait. */
+export function pausedOnPrice(
+  record: Pick<TopUpRecord, "ref" | "status" | "failure" | "witnesses">,
+): boolean {
+  const worker = record.witnesses.worker;
+  return (
+    isDirectDeposit(record) &&
+    worker?.known === true &&
+    (worker.failure === "expired" || worker.failure === "cancelled") &&
+    priceWaitStampOf(record) !== undefined
+  );
+}
+
+/** What the app last read on the top-up's own account, in base units of the token its route
+ *  converts: at the best block, where the worker converts, else at the finalized one. Absent
+ *  until the app has read the account. */
+export function depositHeldOf(record: Pick<TopUpRecord, "witnesses">): bigint | undefined {
+  const { best, finalized } = record.witnesses.chain ?? {};
+  const read = best ?? finalized;
+  return read === undefined ? undefined : BigInt(read.burnerNative);
 }
 
 /** The deposit reached the account and left the best chain, and the worker has not seen it back:

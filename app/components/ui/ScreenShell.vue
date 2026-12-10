@@ -1,10 +1,10 @@
 <script setup lang="ts">
 // A route's shell: the toolbar over a body that fills the visible viewport inside the safe areas,
-// so the app never scrolls. `edge` drops the body padding for a provider's own page.
+// so the app never scrolls.
 import PreviewSceneLabel from "../dev/PreviewSceneLabel.vue";
 import Toolbar from "./Toolbar.vue";
 
-defineProps<{ title?: string; back?: boolean; edge?: boolean }>();
+defineProps<{ title?: string; back?: boolean }>();
 const emit = defineEmits<{ back: [] }>();
 </script>
 
@@ -22,7 +22,7 @@ const emit = defineEmits<{ back: [] }>();
       <template #trailing><slot name="trailing" /></template>
     </Toolbar>
 
-    <div class="flex min-h-0 flex-1 flex-col" :class="edge ? '' : 'px-6 pt-6'">
+    <div class="flex min-h-0 flex-1 flex-col px-6 pt-6">
       <slot />
     </div>
 

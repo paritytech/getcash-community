@@ -7,6 +7,8 @@ import { createPinia, setActivePinia } from "pinia";
 import { MeldAssetsUnavailable } from "@getsome/core";
 import { isExpected } from "../lib/telemetry/catalogue";
 import { useSessionStore } from "../app/stores/session";
+import * as supported from "../lib/supported";
+import { routeCardEverywhere } from "./fixtures/card-catalog";
 import { adapterRefusal } from "./fixtures/meld-refusal";
 
 /** Set, the next mock world refuses to be built, which fails the quote on every rail. */
@@ -38,6 +40,7 @@ describe("session store: quote failures in a row", () => {
   beforeEach(() => {
     setActivePinia(createPinia());
     fault.error = new Error("the rate could not be read");
+    routeCardEverywhere();
     vi.spyOn(console, "error").mockImplementation(() => {});
     vi.spyOn(console, "warn").mockImplementation(() => {});
   });
@@ -134,6 +137,7 @@ describe("session store: quote failures reported", () => {
     setActivePinia(createPinia());
     fault.error = new Error("the rate could not be read");
     reported.length = 0;
+    routeCardEverywhere();
     vi.spyOn(console, "error").mockImplementation(() => {});
     vi.spyOn(console, "warn").mockImplementation(() => {});
   });
@@ -186,6 +190,22 @@ describe("session store: quote failures reported", () => {
 
     // Then
     expect(reported.map((r) => r.reason)).toEqual(["card:meld-assets-unavailable"]);
+  });
+
+  it("As a developer reading Sentry, I see a card quote that stopped at an unread catalog as that", async () => {
+    // Given: a quote that would land, were the corridor read
+    fault.error = null;
+    vi.spyOn(supported, "fetchCorridor").mockResolvedValue(null);
+    const store = useSessionStore();
+    store.setMethod("card");
+    store.setAmount("100");
+
+    // When
+    await store.fetchMeldQuote();
+
+    // Then
+    expect(store.quoted).toBeNull();
+    expect(reported.map((r) => r.reason)).toEqual(["card:catalog-unread"]);
   });
 
   it("As a developer reading Sentry, I get nothing when the provider asks for another amount", async () => {

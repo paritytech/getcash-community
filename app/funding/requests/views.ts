@@ -161,18 +161,18 @@ export function meldStageOf(
   if (rail.provider !== "meld") return null;
   if (rail.stage === "failed") return "failed";
   if (rail.stage === "delivered") return "complete";
-  // The buyer's own paid stamp hands the widget over, not the provider's first sighting: a
-  // challenge may still follow that.
+  // The buyer's paid stamp hands the screen over, not the provider's first sighting: a challenge
+  // may still follow that.
   return record.meldSubmittedAt === undefined ? "waiting" : "receiving";
 }
 
 /**
  * The Meld rail has filed a transaction, but nothing says the buyer has paid it yet: the buyer has
- * not finished in the widget, the provider has not approved it, and no money reached the burner.
+ * not finished on the provider's page, the provider has not approved it, and no money reached the burner.
  *
  * Some providers (Banxa) file their transaction, as `PENDING`, the moment their card form loads,
- * so the rail's `received` is not proof of payment. The buyer is still on the form, and the widget
- * must stay. Not past the pay page's deadline, though: a form whose link has expired cannot still be
+ * so the rail's `received` is not proof of payment. The buyer is still on the form, and the way
+ * back to it must stay. Not past the pay page's deadline, though: a form whose link has expired cannot still be
  * being filled in, and a reopened one goes to the journey. A bank transfer is bounded by the
  * payment watch instead, as its expiry is: its details stay useful for as long as a transfer sent
  * from them can still land.
@@ -208,7 +208,7 @@ export function directDepositDropped(record: TopUpRecord, now: number): boolean 
   );
 }
 
-/** The journey took over from the widget: the buyer submitted, or the payment completed. */
+/** The journey took over from the provider's page: the buyer submitted, or the payment completed. */
 export const meldHandedOffOf = (record: TopUpRecord): boolean =>
   record.meldSubmittedAt !== undefined || record.rail.stage === "delivered";
 

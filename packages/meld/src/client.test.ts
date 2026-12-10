@@ -616,6 +616,7 @@ describe("createMeldClient error mapping", () => {
         status: "session_opened",
         serviceProviderWidgetUrl: "https://pay.test/resume",
         expiresAt: 1_800_000_000_000,
+        buyerReturnedAt: 1_700_000_000_000,
       },
     });
     const client = createMeldClient({ baseUrl: "https://adapter.test", fetchImpl: impl });
@@ -627,6 +628,7 @@ describe("createMeldClient error mapping", () => {
     // The resume surface travels with the status.
     expect(result.serviceProviderWidgetUrl).toBe("https://pay.test/resume");
     expect(result.expiresAt).toBe(1_800_000_000_000);
+    expect(result.buyerReturnedAt).toBe(1_700_000_000_000);
   });
 
   it("carries the provider's own status through, so a refund is distinguishable", async () => {
@@ -667,6 +669,13 @@ describe("createMeldClient cancel", () => {
     const client = createMeldClient({ baseUrl: "https://adapter.test", fetchImpl: impl });
 
     expect(await client.cancel("funding-1")).toEqual({ outcome: "not-cancellable" });
+  });
+
+  it("reports unconfirmed when the adapter could not ask the provider", async () => {
+    const { impl } = stubFetch(503, { error: { tag: "ProviderTimeout" }, request_id: "r1" });
+    const client = createMeldClient({ baseUrl: "https://adapter.test", fetchImpl: impl });
+
+    expect(await client.cancel("funding-1")).toEqual({ outcome: "unconfirmed" });
   });
 
   it("reports not-found for an unknown request", async () => {

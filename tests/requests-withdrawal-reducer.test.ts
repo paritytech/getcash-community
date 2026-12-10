@@ -438,6 +438,20 @@ describe("withdrawal: the worker", () => {
     expect(held.failure).toMatchObject({ kind: "held", step: "convert" });
   });
 
+  it("says the withdrawal is waiting while the worker waits for the PSM's room, and no longer", () => {
+    const seen = at(1);
+    const waiting = run(
+      prompted(),
+      worker(at(3), job({ phase: "redeem", fundsSeenAt: seen, waitingSince: at(2) })),
+    );
+    expect(withdrawalTimeline(waiting, { now: at(4) }).message).toEqual({
+      text: "Waiting for room to redeem your CASH. It will continue automatically.",
+      delay: true,
+    });
+    const redeeming = run(waiting, worker(at(5), job({ phase: "redeem", fundsSeenAt: seen })));
+    expect(withdrawalTimeline(redeeming, { now: at(5) }).message?.delay).toBe(false);
+  });
+
   it("ends a sale for good when the PSM would not redeem: one order, and the key goes home", () => {
     const seen = at(1);
     const sale = record({
@@ -462,6 +476,22 @@ describe("withdrawal: the worker", () => {
       step: "convert",
       message: "withdrawal held: the PSM refused the redeem 3 times",
       recoverable: false,
+    });
+  });
+
+  it("ends a crypto withdrawal for good when it can no longer land its minimum: nothing to try again, and the key goes home", () => {
+    const residue = { whole: true, returning: true };
+    const refused = run(
+      prompted(),
+      worker(at(3), job({ phase: "failed", failure: "unfundable", fundsSeenAt: at(1), residue })),
+    );
+    expect(refused.status).toEqual({ kind: "failed", at: at(3), recoverable: false, legAt: at(1) });
+    expect(refused.failure).toMatchObject({ kind: "unfundable", step: "convert" });
+    expect(refused.residue).toEqual(residue);
+    expect(run(refused, { source: "user", at: at(4), event: "retry" })).toBe(refused);
+    expect(withdrawalTimeline(refused, { now: at(4) }).failure).toEqual({
+      action: "close",
+      text: "The price moved too far to send at least what you confirmed, so nothing was sent. Your funds are coming back to your balance.",
     });
   });
 

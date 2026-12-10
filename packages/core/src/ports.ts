@@ -66,8 +66,6 @@ export interface ChainPort {
   ): Subscription;
   /** Broadcasts the library-built atomic batch, signed with the ephemeral. */
   submit(call: ActionCall, signer: EphemeralSigner, settle: SettlePlan): Promise<SubmitOutcome>;
-  /** Sweeps everything the ephemeral holds back to `dest`. */
-  sweep(dest: string, signer: EphemeralSigner, settlement: SettlementAsset): Promise<SubmitOutcome>;
   readonly api: unknown;
 }
 

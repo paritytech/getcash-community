@@ -7,6 +7,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createPinia, setActivePinia } from "pinia";
 import { useRequestsStore } from "../app/stores/requests";
 import { useSessionStore } from "../app/stores/session";
+import { routeCardEverywhere } from "./fixtures/card-catalog";
 
 /** A card request on screen, awaiting its payment. Started on real time: the world it builds
  *  waits on chain work of its own. */
@@ -20,7 +21,10 @@ async function cardOnScreen() {
 }
 
 describe("simulateMeldPayment", () => {
-  beforeEach(() => setActivePinia(createPinia()));
+  beforeEach(() => {
+    setActivePinia(createPinia());
+    routeCardEverywhere();
+  });
   afterEach(() => vi.useRealTimers());
 
   it("walks the payment from the widget to the deposit, in order", async () => {
@@ -30,7 +34,7 @@ describe("simulateMeldPayment", () => {
 
     store.simulateMeldPayment();
     await vi.advanceTimersByTimeAsync(0);
-    // The buyer has left the widget: the journey takes over from the iframe at once.
+    // The buyer has left the provider's page: the journey takes over at once.
     expect(requests.meldSubmitted).toBe(true);
     expect(requests.meldHandedOff).toBe(true);
     expect(requests.meldStage).toBe("receiving");

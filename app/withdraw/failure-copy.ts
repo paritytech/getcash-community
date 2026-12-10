@@ -38,8 +38,11 @@ export function withdrawalFailureText(
       return "The provider did not accept the funds.";
     case "unfundable":
       // Before the purse was asked, nothing left the balance; after, the key's funds go home.
-      return failure.step === "payment"
-        ? "The price moved too far while you verified. Nothing was taken from your balance."
+      if (failure.step === "payment") {
+        return "The price moved too far while you verified. Nothing was taken from your balance.";
+      }
+      return route === "crypto"
+        ? "The price moved too far to send at least what you confirmed, so nothing was sent. Your funds are coming back to your balance."
         : "The price moved too far after your payment, so nothing was sent to the provider. Your funds are coming back to your balance.";
     case "unresolved":
       return "We could not confirm the payment to the provider.";

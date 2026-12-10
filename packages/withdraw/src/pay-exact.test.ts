@@ -1,11 +1,13 @@
 // The exact payment over a scripted Asset Hub: one transfer of the quoted figure at the key's
 // nonce, persisted before it leaves; a lost answer read back from the nonce and the balance; the
-// cases the chain cannot decide stopping instead of paying again; refusals moving the nonce on.
+// cases the chain cannot decide stopping instead of paying again; refusals moving the nonce on;
+// a payment that empties the key read from what the key still holds.
 
 import { describe, expect, it } from "vitest";
 import { TOKENS } from "@getsome/core";
 import { bestBlockWatch } from "@getsome/testing";
 import {
+  exactPaymentCost,
   exactPaymentFloor,
   exactPaymentLanded,
   freshExactPayState,
@@ -257,10 +259,12 @@ describe("the exact payment", () => {
     expect(submits.map((s) => (s.options as { nonce: number }).nonce)).toEqual([0, 1, 2]);
   });
 
-  it("sizes the floor as the amount, the fee with its headroom, and the existential deposit", async () => {
+  it("sizes the cost as the fee with its headroom and the existential deposit, and the floor as the amount on top", async () => {
     const { input } = world([]);
+    const cost = await exactPaymentCost(input.assetHubApi, KEY, DEPOSIT, AMOUNT, TOKENS.PAS);
+    expect(cost).toBe(1_250_000n + 100_000_000n);
     const floor = await exactPaymentFloor(input.assetHubApi, KEY, DEPOSIT, AMOUNT, TOKENS.PAS);
-    expect(floor).toBe(AMOUNT + 1_250_000n + 100_000_000n);
+    expect(floor).toBe(AMOUNT + cost);
   });
 
   it("pays a stable through its own transfer with the fee charged in it, floored on its min_balance", async () => {
@@ -290,6 +294,59 @@ describe("the exact payment", () => {
       TOKENS.USDT,
     );
     expect(floor).toBe(20_000_000n + 1_250n + 70_000n);
+  });
+
+  it("sizes the floor of a dotUSD payment as a stable's, the fee priced into it and its min_balance kept", async () => {
+    const { input } = world([]);
+    const floor = await exactPaymentFloor(
+      input.assetHubApi,
+      KEY,
+      DEPOSIT,
+      20_000_000n,
+      TOKENS.DOTUSD,
+    );
+    expect(floor).toBe(20_000_000n + 1_250n + 70_000n);
+  });
+});
+
+describe("a payment that empties the key, past its nonce", () => {
+  const inFlight = () => ({
+    ...freshExactPayState(),
+    inFlight: true,
+    balanceBefore: "21000000000",
+    anchor: 1_000,
+    seen: { number: 201, hash: "0xblock-201" },
+  });
+
+  it("was refused while the key still holds the funds, and goes again at the key's nonce", async () => {
+    const { input, submits } = world(
+      [
+        { free: 20_990_000_000n, nonce: 2 },
+        { free: 20_990_000_000n, nonce: 2 },
+      ],
+      [],
+      { overrides: { emptiesKey: true } },
+    );
+    const state: ExactPayState = inFlight();
+    await expect(exactPaymentLanded(input, state)).rejects.toThrow(/payment rejected/);
+    expect(state).toEqual({ ...freshExactPayState(), nonce: 2, rejections: 1, seen: null });
+    await payExactOnce(input, state);
+    expect(submits.map((s) => (s.options as { nonce: number }).nonce)).toEqual([2]);
+  });
+
+  it("is out once the key holds under half of it, whatever was sent to the key since", async () => {
+    // The balance fell by less than the amount: a deposit came in after the payment left.
+    const { input, submits } = world(
+      [
+        { free: 1_500_000_000n, nonce: 1 },
+        { free: 1_500_000_000n, nonce: 1 },
+      ],
+      [],
+      { overrides: { emptiesKey: true } },
+    );
+    expect(await exactPaymentLanded(input, inFlight())).toBe(true);
+    await payExactOnce(input, inFlight());
+    expect(submits).toEqual([]);
   });
 });
 

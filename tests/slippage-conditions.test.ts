@@ -1,6 +1,6 @@
-// The slippage figures against what they are meant to hold to: the routes through the Asset Hub
-// pool run on a dry-run figure with 0.7 to 1% headroom, and a purchase through it pays about 1.5%
-// over spot.
+// The slippage figures against what they are meant to hold to: the routes that swap once through
+// the Asset Hub pool run on a dry-run figure with 0.7 to 1% headroom, and a purchase through it
+// pays about 1.5% over spot.
 //
 // Each pool is a snapshot of its reserves at one block, with the chain's own quotes at that block:
 // Paseo Asset Hub next v2's PAS/CASH pool, the one the app trades on, and a pool some 28 times
@@ -218,7 +218,7 @@ describe("the pool snapshots", () => {
 });
 
 describe("the slippage figures", () => {
-  it("keep every pool route's headroom inside 0.7 to 1%", () => {
+  it("keep the headroom of every route that swaps once inside 0.7 to 1%", () => {
     for (const figure of [
       DEFAULT_SLIPPAGE_PCT,
       DIRECT_SLIPPAGE_PCT,

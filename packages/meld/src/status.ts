@@ -2,7 +2,7 @@
 // payment's progress; the funding pipeline confirms the native-token arrival on the burner.
 
 import type { FailureKind, SwapStatusResult } from "@getsome/core";
-import type { MeldClientLike } from "./client";
+import type { MeldClientLike, MeldStatusResult } from "./client";
 
 /** Delivered. The adapter saw a settled transaction filed under this request. */
 const SETTLED = "settled";
@@ -10,8 +10,9 @@ const SETTLED = "settled";
 /** Underway: a transaction exists against this request but has not concluded. */
 const TRANSACTION_SEEN = "transaction_seen";
 
-/** A Meld status view: core's normalized status plus the transient delay marker. */
-export type MeldStatusView = SwapStatusResult & { delayed?: boolean };
+/** A Meld status view: core's normalized status, the transient delay marker, and when the
+ *  provider sent the buyer back, which says nothing about a payment. */
+export type MeldStatusView = SwapStatusResult & { delayed?: boolean; buyerReturnedAt?: number };
 
 /**
  * An underway transaction, refined by the provider's own status.
@@ -107,12 +108,8 @@ function providerEnding(
   }
 }
 
-/** Fetch and normalize a funding request's status. Early states stay 'waiting'. */
-export async function getMeldStatus(
-  client: MeldClientLike,
-  fundingRequestId: string,
-): Promise<MeldStatusView> {
-  const { status, providerStatus, sourceAmount, fiat } = await client.getStatus(fundingRequestId);
+/** A funding request's status, normalized. Early states stay 'waiting'. */
+function viewOf({ status, providerStatus, sourceAmount, fiat }: MeldStatusResult): MeldStatusView {
   if (status === SETTLED) return { status: "complete", raw: status };
   if (status === TRANSACTION_SEEN) return underway(providerStatus);
   // Kept for an adapter whose lifecycle grows the state itself; today the refund arrives as
@@ -143,4 +140,16 @@ export async function getMeldStatus(
   }
   // `created`, `session_opened`, and any state added later.
   return { status: "waiting", raw: status };
+}
+
+/** Fetch and normalize a funding request's status. */
+export async function getMeldStatus(
+  client: MeldClientLike,
+  fundingRequestId: string,
+): Promise<MeldStatusView> {
+  const found = await client.getStatus(fundingRequestId);
+  const view = viewOf(found);
+  return found.buyerReturnedAt === undefined
+    ? view
+    : { ...view, buyerReturnedAt: found.buyerReturnedAt };
 }

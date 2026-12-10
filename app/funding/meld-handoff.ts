@@ -1,7 +1,7 @@
 export interface MeldDepositPendingInput {
   /** The native token landed on the burner. */
   fundsSeen: boolean;
-  /** The provider approved the payment or the buyer finished in the widget. */
+  /** The provider approved the payment or the buyer finished on its page. */
   meldHandedOff: boolean;
   meldStage: "waiting" | "receiving" | "complete" | "failed" | null;
   /** The request on screen still waits for its deposit; false when there is none. */

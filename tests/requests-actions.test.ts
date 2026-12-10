@@ -29,6 +29,7 @@ import { projectFundingTopUps } from "../app/funding/top-ups";
 import { useRequestsStore } from "../app/stores/requests";
 import { useSessionStore, type ActiveFlowRecord } from "../app/stores/session";
 import { requestRefKey, requestRefOf, type RequestRef } from "../app/utils/request-index";
+import { routeCardEverywhere } from "./fixtures/card-catalog";
 import { awaitingDepositCryptoRecord, FIXTURE_NOW, submittedCardRecord } from "./fixtures/requests";
 
 /** How the mock world's Meld client answers a request to withdraw its pay page. Each card test
@@ -236,6 +237,7 @@ describe("requests store: foreground, clock and user actions", () => {
     await requests.observe(AWAITING_REF, workerDone(at(3), at(2)));
     expect(requests.claiming).toBe(true);
     expect(requests.claimStage).toBe("prompted");
+    expect(requests.registeredBase).toBeNull();
 
     await requests.observe(AWAITING_REF, {
       source: "worker",
@@ -258,6 +260,7 @@ describe("requests store: foreground, clock and user actions", () => {
     expect(requests.phase).toBe("done");
     expect(requests.claiming).toBe(false);
     expect(requests.claimStage).toBeNull();
+    expect(requests.registeredBase).toBe(25_000_000n);
   });
 
   it("never shows the journey's timeline behind the list's for the same top-up", async () => {
@@ -394,6 +397,7 @@ describe("requests store: foreground, clock and user actions", () => {
 
   it("a provider that refuses the withdrawal keeps the request", async () => {
     meldCancel.run = () => Promise.resolve({ outcome: "not-cancellable" });
+    routeCardEverywhere();
     const session = useSessionStore();
     const requests = useRequestsStore();
     session.setMethod("card");
@@ -413,8 +417,27 @@ describe("requests store: foreground, clock and user actions", () => {
     expect(requests.openRecords.map((record) => record.ref)).toEqual([ref]);
   });
 
+  it("an adapter that could not ask the provider keeps the request", async () => {
+    meldCancel.run = () => Promise.resolve({ outcome: "unconfirmed" });
+    routeCardEverywhere();
+    const session = useSessionStore();
+    const requests = useRequestsStore();
+    session.setMethod("card");
+    session.setAmount("100");
+    await session.fetchMeldQuote();
+    await session.start();
+    const ref = requestRefOf("meld-card", 1);
+
+    expect(await session.cancelTopUp()).toBe(false);
+    expect(session.cancelNotice).toBe(
+      "Couldn't confirm this top-up can still be cancelled, so nothing was cancelled. Please try again.",
+    );
+    expect(requests.get(ref)?.status.kind).toBe("awaiting-deposit");
+  });
+
   it("a dead adapter does not strand the cancel", async () => {
     meldCancel.run = () => Promise.reject(new Error("adapter down"));
+    routeCardEverywhere();
     const session = useSessionStore();
     const requests = useRequestsStore();
     session.setMethod("card");
@@ -557,16 +580,22 @@ describe("requests store: foreground, clock and user actions", () => {
     expect(requests.get(AWAITING_REF)?.failure).toBeUndefined();
   });
 
-  it("retry admits a job the worker holds after the PSM refused the mint", async () => {
+  it.each([
+    ["a job the worker holds after the PSM refused the mint", { failure: "held" }],
+    [
+      "a direct deposit's job stopped on a wait on the price",
+      { failure: "cancelled", priceWaitSince: at(1) },
+    ],
+  ])("retry admits %s", async (_, ending) => {
     setRequestsClock(() => FIXTURE_NOW);
     const requests = useRequestsStore();
     await requests.create(AWAITING_REF, migrated(awaitingDepositCryptoRecord));
     await requests.observe(AWAITING_REF, workerSwap(at(1)));
-    const held = { phase: "failed", failure: "held", done: false, lastTickAt: at(2) };
+    const failed = { phase: "failed", done: false, lastTickAt: at(2), ...ending };
     await requests.observe(AWAITING_REF, {
       source: "worker",
       at: at(2),
-      job: { ...held, fundsSeenAt: at(1), claim: null },
+      job: { ...failed, fundsSeenAt: at(1), claim: null },
     });
     expect(requests.get(AWAITING_REF)?.status).toEqual({
       kind: "failed",
@@ -575,7 +604,7 @@ describe("requests store: foreground, clock and user actions", () => {
     });
     await host.write(
       WORKER_JOBS_KEY,
-      JSON.stringify({ [AWAITING_JOB_ID]: { ...held, state: { fundsSeenAt: at(1) } } }),
+      JSON.stringify({ [AWAITING_JOB_ID]: { ...failed, state: { fundsSeenAt: at(1) } } }),
     );
 
     expect(await requests.retry(AWAITING_REF)).toBe(true);

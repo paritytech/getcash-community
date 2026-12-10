@@ -1,5 +1,5 @@
 // The page's side of a crypto withdrawal: confirm records a direct withdrawal to the address and
-// hands it over with no provider channel.
+// hands it over with no provider channel, held to the least its destination may receive.
 
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createPinia, setActivePinia } from "pinia";
@@ -53,6 +53,7 @@ vi.mock("../lib/withdraw-live", () => ({
     slippagePct: 5,
     paymentExpiresAt: args.paymentExpiresAt,
     ...(args.channel === undefined ? {} : { channel: args.channel }),
+    ...(args.minLanding === undefined ? {} : { minLanding: String(args.minLanding) }),
   }),
 }));
 
@@ -91,20 +92,35 @@ describe("a crypto withdrawal from the page", () => {
     setMirrorStorage(null);
   });
 
-  it("records a direct withdrawal landing on the address and hands it over with no channel", async () => {
-    const outcome = await useWithdrawalRequest().start({
+  const start = (minLanding: bigint) =>
+    useWithdrawalRequest().start({
       destinationId: "usdt-assethub",
       amount: 21_000_000n,
       destination: DESTINATION,
       landingHex: LANDING_HEX,
       sale: PSM,
+      minLanding,
     });
+
+  it("records a direct withdrawal landing on the address and hands it over with no channel, held to its minimum", async () => {
+    const outcome = await start(20_000_000n);
     expect(outcome.ok).toBe(true);
     const record = useRequestsStore().get(requestRefOf("wd:usdt-assethub", 1)) as WithdrawalRecord;
     expect(record.rail.provider).toBe("direct");
-    expect(record.handoff).toMatchObject({ rail: "direct", landingHex: LANDING_HEX, ...PSM });
+    expect(record.handoff).toMatchObject({
+      rail: "direct",
+      landingHex: LANDING_HEX,
+      minLanding: "20000000",
+      ...PSM,
+    });
     expect(record.handoff).not.toHaveProperty("channel");
     expect(handedOff).toHaveBeenCalledTimes(1);
     expect(handedOff.mock.calls[0]?.[2]).toEqual(record.handoff);
+  });
+
+  it("creates nothing for a withdrawal with no minimum to hold it to", async () => {
+    expect(await start(0n)).toMatchObject({ ok: false, ref: null });
+    expect(useRequestsStore().get(requestRefOf("wd:usdt-assethub", 1))).toBeUndefined();
+    expect(handedOff).not.toHaveBeenCalled();
   });
 });

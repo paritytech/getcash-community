@@ -10,6 +10,7 @@ import { PSM_EXTERNAL } from "@getsome/funding";
 import { httpsUrl } from "@getsome/meld";
 import { useDrillIn } from "../../../composables/useDrillIn";
 import { useMeldSellQuote } from "../../../composables/useMeldSellQuote";
+import { useProviderPage } from "../../../composables/useProviderPage";
 import { useScreen } from "../../../composables/useScreen";
 import type { ScreenName } from "~~/lib/telemetry";
 import { useStateDirector } from "../../../composables/useStateDirector";
@@ -28,14 +29,7 @@ import type { RequestRef } from "../../../utils/request-index";
 import { meldSellClient } from "../../../withdraw/meld-client";
 import { withdrawalRequestRef } from "../../../withdraw/rows";
 import { saleFeeDetails } from "../../../withdraw/sale-fees";
-import { bankRailCountries } from "~~/lib/region";
-import {
-  corridorOptions,
-  countryName,
-  isMethodDown,
-  methodMinimum,
-  namedCountry,
-} from "~~/lib/supported";
+import { corridorOptions, isMethodDown, methodMinimum, namedCountry } from "~~/lib/supported";
 import CurrencySelectScreen from "../../funding/routes/CurrencySelectScreen.vue";
 import ScreenShell from "../../ui/ScreenShell.vue";
 import MeldSellFeeDetailsScreen from "../MeldSellFeeDetailsScreen.vue";
@@ -114,7 +108,6 @@ const toolbar = computed<{ title: string; back: boolean }>(() => {
       return { title: "Fees", back: true };
     case "region":
       return { title: "Choose payout country", back: true };
-    case "kyc":
     case "cancel":
       return { title: "", back: true };
     case "journey":
@@ -141,19 +134,10 @@ function onBack() {
   }
 }
 
-/** The regions this method pays out in, from the live catalog; a bank payout only where the
- *  country has a rail. Null while the catalog is unread. */
-const pickerCountries = computed(() => {
-  const live = sale.countries.value;
-  const named = new Map((live ?? []).map((c) => [c.country, c.name]));
-  const base =
-    method === "bank"
-      ? bankRailCountries()
-          .map((country) => ({ country, name: named.get(country) ?? countryName(country) }))
-          .sort((a, b) => a.name.localeCompare(b.name))
-      : (live ?? []);
-  return corridorOptions(base, sale.corridors.value, method);
-});
+/** The live catalog's regions, greyed where this method does not pay out. Null while unread. */
+const pickerCountries = computed(() =>
+  corridorOptions(sale.countries.value ?? [], sale.corridors.value, method),
+);
 
 // IP-geo first, the device locale otherwise; live, so a late geo answer updates the pin in place.
 const detected = useDetectedCountry();
@@ -161,13 +145,6 @@ const detected = useDetectedCountry();
 /** False until the payout region is decided (geo answered, or the bounded wait fell back to the
  *  locale): undecided, the quote screen shows the row as a skeleton, not a provisional region. */
 const countryDecided = ref(false);
-
-/** The seller's detected region, pinned in the picker only while it is pickable there: a bank
- *  payout needs a rail, so only bank filters. */
-const detectedCountry = computed(() => {
-  if (detected.value === null) return null;
-  return method === "card" || bankRailCountries().includes(detected.value) ? detected.value : null;
-});
 
 const countryLabel = computed(() => namedCountry(sale.country.value, sale.countries.value));
 const corridor = computed(() => sale.corridors.value?.get(sale.country.value) ?? null);
@@ -266,6 +243,7 @@ async function confirm() {
     requests.setForeground(outcome.ref);
     followSale(outcome.ref);
     step.value = "kyc";
+    void openPage();
   } catch (error: unknown) {
     startError.value = sessionFailed(error, {
       side: "sell",
@@ -284,11 +262,24 @@ function followSale(withdrawalRef: RequestRef) {
   if (client !== null) requests.startSalePoll(withdrawalRef, client);
 }
 
-/** The provider's page for the sale on screen, while it still waits on KYC. */
-const widgetUrl = computed(() => httpsUrl(record.value?.sale?.widgetUrl) ?? null);
+/** The sale on screen still waits on the seller's KYC. */
+const awaitingKyc = computed(() => {
+  const current = record.value;
+  return (
+    current !== null && saleAwaitingDeposit(current) && current.status.kind === "awaiting-payment"
+  );
+});
 
-/** Cancel is offered on the provider's page until the balance is asked: from then on the seller
- *  may already be approving the payment. */
+/** The provider's page for the sale on screen, opened outside the app. */
+const widgetUrl = computed(() => httpsUrl(record.value?.sale?.widgetUrl) ?? null);
+const {
+  opening: pageOpening,
+  failure: pageFailure,
+  open: openPage,
+} = useProviderPage(() => widgetUrl.value);
+
+/** Cancel is offered until the balance is asked: from then on the seller may already be approving
+ *  the payment. */
 const cancellable = computed(() => {
   const current = record.value;
   return (
@@ -314,7 +305,7 @@ async function cancelSale() {
       outcome === "refused"
         ? "The payment already went through, so the withdrawal continues."
         : "The cancel could not be confirmed. Check your connection and try again.";
-    if (step.value === "cancel") step.value = "journey";
+    if (step.value === "cancel") leaveCancel();
   } finally {
     cancelling.value = false;
   }
@@ -364,34 +355,20 @@ watch(
   () => void payWhenKnown(),
 );
 
-/** The cancel screen holds the pending pay retry; keeping the sale picks it up again. */
-function openCancel() {
+/** The cancel screen and the step it was opened from. It holds the pending pay retry; keeping the
+ *  sale picks it up again. */
+const { from: cancelFrom, open: openCancel } = useDrillIn<"kyc" | "journey">("journey", () => {
   if (payRetry !== null) clearTimeout(payRetry);
   payRetry = null;
   step.value = "cancel";
+});
+/** Back to where the cancel screen was opened, unless the sale has left KYC meanwhile. */
+function leaveCancel() {
+  step.value = cancelFrom.value === "kyc" && awaitingKyc.value ? "kyc" : "journey";
 }
 function closeCancel() {
-  step.value = "journey";
+  leaveCancel();
   void payWhenKnown();
-}
-
-// The provider sends the seller back from KYC to the adapter's return page, which says so with
-// `meld:verified` from the adapter's origin: the sale is read at once rather than at the next poll.
-const ADAPTER_ORIGIN = (() => {
-  const base = import.meta.env.VITE_MELD_BASE_URL as string | undefined;
-  try {
-    return base ? new URL(base).origin : null;
-  } catch {
-    return null;
-  }
-})();
-function onMessage(e: MessageEvent) {
-  if (!ADAPTER_ORIGIN || e.origin !== ADAPTER_ORIGIN) return;
-  if ((e.data as { type?: string } | null)?.type !== "meld:verified") return;
-  const current = record.value;
-  const client = meldSellClient();
-  if (current?.sale === undefined || client === null) return;
-  void requests.observeSaleStatus(current.ref, client, current.sale.fundingRequestId);
 }
 
 // A sale that ends while its page is up (expired, ended by the provider, cancelled elsewhere)
@@ -445,7 +422,6 @@ async function retry() {
 }
 
 onMounted(() => {
-  window.addEventListener("message", onMessage);
   const opened = props.topUp;
   if (!opened) {
     if (previewed) return;
@@ -468,14 +444,8 @@ onMounted(() => {
   const ref = withdrawalRequestRef(opened.id);
   if (ref === null || !requests.has(ref)) return;
   requests.setForeground(ref);
-  const current = requests.get(ref);
-  // A sale still waiting on KYC goes back to the provider's page, and its reads resume.
-  if (
-    current?.kind === "withdrawal" &&
-    current.sale !== undefined &&
-    saleAwaitingDeposit(current) &&
-    current.status.kind === "awaiting-payment"
-  ) {
+  // A sale still waiting on KYC goes back to that step, and its reads resume.
+  if (awaitingKyc.value) {
     step.value = "kyc";
     followSale(ref);
   }
@@ -483,7 +453,6 @@ onMounted(() => {
 });
 onUnmounted(() => {
   alive = false;
-  window.removeEventListener("message", onMessage);
   if (payRetry !== null) clearTimeout(payRetry);
   // The polls that follow the sale on screen stop; the record and the worker keep it.
   requests.leave();
@@ -491,8 +460,7 @@ onUnmounted(() => {
 </script>
 
 <template>
-  <!-- The provider's page runs edge to edge; every other step keeps the screen padding. -->
-  <ScreenShell :title="toolbar.title" :back="toolbar.back" :edge="step === 'kyc'" @back="onBack">
+  <ScreenShell :title="toolbar.title" :back="toolbar.back" @back="onBack">
     <template v-if="canSkipRail || canSkipQuote" #trailing>
       <button
         type="button"
@@ -504,12 +472,15 @@ onUnmounted(() => {
     </template>
 
     <MeldSellKycScreen
-      v-if="step === 'kyc' && widgetUrl"
-      :widget-url="widgetUrl"
+      v-if="step === 'kyc' && widgetUrl && record?.sale"
+      :sale="record.sale"
+      :amount="record.amountHuman"
+      :opening="pageOpening"
+      :failure="pageFailure"
       :cancellable="cancellable"
-      :cancelling="cancelling"
       :notice="notice"
-      @cancel="cancelSale"
+      @open="openPage"
+      @cancel="openCancel('kyc')"
     />
     <MeldSellFeeDetailsScreen
       v-else-if="step === 'fees' && shownFees"
@@ -522,7 +493,7 @@ onUnmounted(() => {
       :options="pickerCountries"
       :loading="sale.catalogLoading.value"
       :model-value="sale.country.value"
-      :detected="detectedCountry"
+      :detected="detected"
       placeholder="Search for a country"
       @pick="pickCountry"
       @retry="sale.loadCatalog()"
@@ -560,7 +531,7 @@ onUnmounted(() => {
       :notice="notice"
       :busy="busy"
       :fees-available="journeyFees !== null"
-      @cancel="openCancel"
+      @cancel="openCancel('journey')"
       @retry="retry"
       @fees="openFees('journey')"
       @close="emit('back')"

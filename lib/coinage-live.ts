@@ -36,10 +36,12 @@ import {
   burnerSecretOf,
   createCoinageSession,
   DEFAULT_SOURCE_ID,
+  exactClaimOf,
   handoffFees,
   hostSafeEntropy,
   nextFreeTradeNumber,
   readDepositOnAh,
+  readDirectDepositOnAh,
   readPurseBalance,
   readTradeCounter,
   stage,
@@ -138,6 +140,17 @@ export async function watchDirectTradeBurner(
   );
 }
 
+/** One reading of a Polkadot deposit's burner at the best block: the route's own token and the
+ *  first other direct token found. */
+export async function readDirectTradeBurner(
+  sourceId: string,
+  tradeN: number,
+  route: ConversionRoute,
+): Promise<DirectDepositReading> {
+  const { api, address } = await burnerOnAssetHub(sourceId, tradeN);
+  return readDirectDepositOnAh(api, route, address);
+}
+
 async function burnerOnAssetHub(sourceId: string, tradeN: number) {
   const address = await burnerAddressFor(sourceId, tradeN);
   const { connectChain, ASSET_HUB } = await import("./host-chain");
@@ -211,6 +224,7 @@ export async function lostRequestHandoff(
     assetHubGenesis: ASSET_HUB_GENESIS,
     peopleGenesis: PEOPLE_GENESIS,
     ...(await lostRequestFees(sourceId, tradeN, address, route, settleAmount)),
+    ...exactClaimOf(sourceId),
     ...route,
   };
 }

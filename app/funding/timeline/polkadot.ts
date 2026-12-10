@@ -2,9 +2,16 @@
 // 6, their texts, and the failures past the provider's part.
 
 import { cashAmount } from "../../utils/cash";
-import { depositLeftAtOf, type TopUpRecord } from "../requests/model";
+import {
+  depositLeftAtOf,
+  FUNDING_PAUSED_REASON,
+  isDirectDeposit,
+  pausedOnPrice,
+  priceWaitStampOf,
+  type TopUpRecord,
+} from "../requests/model";
 import { mintedOf } from "../requests/views";
-import { CLOSE, TRY_AGAIN, type PartFailure } from "./failure";
+import { CLOSE, depositBack, TRY_AGAIN, type PartFailure } from "./failure";
 import { earlierFact, factAt } from "./observed";
 import { delay, normal, type ProviderPhaseIndex, type TextState, type TimelineText } from "./route";
 import type {
@@ -66,14 +73,16 @@ function workerOf(record: TopUpRecord) {
 const settledAt = ({ status, settledAt }: TopUpRecord): number | undefined =>
   status.kind === "settled" ? (settledAt ?? status.at) : undefined;
 
-/** Received is the deposit as the worker took it, at Asset Hub's best block, or the app's own
- *  read of it final, whichever came first. Added is the Host's claim in a block. */
+/** Received is the deposit as the worker took it, at Asset Hub's best block, or held it for the
+ *  pool's price, or the app's own read of it final, whichever came first. Added is the Host's
+ *  claim in a block. */
 export function polkadotMilestones(record: TopUpRecord): PolkadotMilestones {
+  const byWorker = earlierFact(
+    factAt(workerOf(record)?.fundsSeenAt ?? undefined),
+    factAt(priceWaitStampOf(record)),
+  );
   return {
-    received: earlierFact(
-      factAt(workerOf(record)?.fundsSeenAt ?? undefined),
-      factAt(record.observedAt?.["final-on-burner"]),
-    ),
+    received: earlierFact(byWorker, factAt(record.observedAt?.["final-on-burner"])),
     converted: factAt(record.converted?.at),
     moved: factAt(record.observedAt?.["cash-on-people"]),
     added: factAt(record.creditedAt ?? settledAt(record)),
@@ -107,6 +116,8 @@ function leftLong(record: TopUpRecord, now: number): boolean {
 const DEPOSIT_DROPPED =
   "The network dropped your deposit and it hasn't come back yet. We'll keep watching and continue automatically.";
 
+const PRICE_MOVED = "Prices moved. Trying to match your quoted price.";
+
 /** The worker worked more than `limitMs` since `since`, both on its working-time clock. */
 function workedPast(record: TopUpRecord, since: number | undefined, limitMs: number): boolean {
   const worked = workerOf(record)?.workedMs;
@@ -120,13 +131,15 @@ export interface PolkadotPhaseContext {
   /** How long this session's reads were fresh, in total, while the funds the provider sent were
    *  not seen. */
   readonly sentUnseenMs: number;
+  /** The conversion has waited on the pool's price long enough to say so. */
+  readonly priceMoved: boolean;
   readonly now: number;
 }
 
 export function polkadotPhase(
   record: TopUpRecord,
   index: PolkadotPhaseIndex,
-  { seenExpectedMs, sentUnseenMs, now }: PolkadotPhaseContext,
+  { seenExpectedMs, sentUnseenMs, priceMoved, now }: PolkadotPhaseContext,
 ): PhaseInput {
   switch (index) {
     case 2: {
@@ -144,7 +157,7 @@ export function polkadotPhase(
           PARTS.include,
         ],
         // The worker's working time starts when it takes the deposit.
-        delayed: psmRefused(record) || workedPast(record, 0, LATE.convertWorkedMs),
+        delayed: priceMoved || psmRefused(record) || workedPast(record, 0, LATE.convertWorkedMs),
       };
     case 4:
       return {
@@ -167,10 +180,13 @@ export function polkadotPhase(
 export const workerTickAt = (record: TopUpRecord): number | undefined =>
   workerOf(record)?.lastTickAt ?? undefined;
 
+/** What the texts of phases 3 to 6 read besides the record. */
+export type PolkadotTextState = TextState & Pick<PolkadotPhaseContext, "priceMoved">;
+
 export function polkadotText(
   record: TopUpRecord,
   index: PolkadotPhaseIndex,
-  { delayed, now }: TextState,
+  { delayed, priceMoved, now }: PolkadotTextState,
 ): TimelineText {
   switch (index) {
     case 2:
@@ -185,6 +201,7 @@ export function polkadotText(
         ),
       };
     case 3:
+      if (priceMoved) return { message: delay(PRICE_MOVED) };
       return {
         message: psmRefused(record)
           ? delay("The conversion paused for a moment and will retry automatically")
@@ -220,9 +237,12 @@ const POLKADOT_FAILURES = {
 const ADDED: MilestoneIndex = 6;
 const MOVED: MilestoneIndex = 5;
 
+type PolkadotCause = keyof typeof POLKADOT_FAILURES | "paused";
+
 /** The cause of a Polkadot part failure, from the worker's failure and the red milestone. A
  *  failure the worker did not name is core's, which fails only the claim. */
-function polkadotCause(record: TopUpRecord, failed: number): keyof typeof POLKADOT_FAILURES {
+function polkadotCause(record: TopUpRecord, failed: number): PolkadotCause {
+  if (pausedOnPrice(record)) return "paused";
   switch (workerOf(record)?.failure) {
     case "held":
       return "held";
@@ -236,13 +256,29 @@ function polkadotCause(record: TopUpRecord, failed: number): keyof typeof POLKAD
   }
 }
 
+/** A direct deposit that is still the token sent, on the top-up's own account: a paused one, or
+ *  one already tried again. Past the conversion the money is CASH, so no other cause counts. */
+const stillDeposited = (record: TopUpRecord, cause: PolkadotCause): boolean =>
+  cause === "paused" ||
+  (isDirectDeposit(record) &&
+    (record.retries ?? 0) > 0 &&
+    (cause === "held" || cause === "conversionTimeout"));
+
 /** The failure of a top-up past the provider's part: the conversion, the move or the claim. Absent
- *  for any other failure. */
+ *  for any other failure. A paused top-up names its token as the way back does. */
 export function polkadotFailure(record: TopUpRecord, failed: number): PartFailure | undefined {
   const failure = record.failure;
   if (failure?.kind !== "mint" && failure?.kind !== "under-credit") return undefined;
+  const cause = polkadotCause(record, failed);
+  const back = depositBack(record);
+  const text =
+    cause === "paused"
+      ? `${FUNDING_PAUSED_REASON} Your ${back.source} is on its own account.`
+      : POLKADOT_FAILURES[cause];
+  if (!failure.recoverable) return { text, action: CLOSE };
   return {
-    text: POLKADOT_FAILURES[polkadotCause(record, failed)],
-    action: failure.recoverable ? TRY_AGAIN : CLOSE,
+    text,
+    action: TRY_AGAIN,
+    ...(stillDeposited(record, cause) ? { fallback: back } : {}),
   };
 }

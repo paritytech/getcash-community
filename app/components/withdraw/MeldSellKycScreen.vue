@@ -1,36 +1,58 @@
 <script setup lang="ts">
-// The seller's KYC: the provider's page, edge to edge, where they verify themselves and name the
-// account to be paid out to. The route reads the sale meanwhile and moves on once the provider
-// names where the funds go. Cancel is offered until then, and never after.
-import ScreenFrame from "../ui/ScreenFrame.vue";
-import WidgetCancel from "../ui/WidgetCancel.vue";
+// The seller's KYC. The provider's page, where they verify themselves and name the account to be
+// paid out to, is open outside the app; this waits under it while the route reads the sale, which
+// moves on once the provider names where the funds go.
+import { computed } from "vue";
+import type { ProviderPageFailure } from "~~/lib/provider-page";
+import type { MeldSale } from "../../funding/requests/model";
+import { asName } from "../../funding/top-up-projection";
+import { cashAmount } from "../../utils/cash";
+import { fmtFiat } from "../../utils/money";
+import ProviderPageScreen from "../screens/ProviderPageScreen.vue";
 
-defineProps<{
-  widgetUrl: string;
+const props = defineProps<{
+  sale: MeldSale;
+  /** The CASH being sold. */
+  amount: string;
+  opening: boolean;
+  failure: ProviderPageFailure | null;
   cancellable: boolean;
-  cancelling: boolean;
   notice: string | null;
 }>();
-const emit = defineEmits<{ cancel: [] }>();
+const emit = defineEmits<{ open: []; cancel: [] }>();
+
+const words = computed(() => {
+  const { serviceProvider, returnedAt } = props.sale;
+  const provider = serviceProvider ? asName(serviceProvider) : undefined;
+  const named = provider ?? "the provider";
+  return {
+    heading: provider ? `Verify on ${provider}` : "Verify your withdrawal",
+    status: returnedAt === undefined ? `Waiting for ${named}` : `Checking with ${named}`,
+    openLabel: provider ? `Open ${provider}` : "Open the page",
+    pageName: provider ?? "the page",
+  };
+});
+const terms = computed(
+  () =>
+    `${cashAmount(props.amount)} for about ${fmtFiat(props.sale.quotedPayout, props.sale.fiat)}`,
+);
 </script>
 
 <template>
-  <ScreenFrame class="w-full">
-    <!-- `*` delegates the features down the provider's own nested frames, where the camera for
-         the ID check and any payment sheet live; see `MeldPaySheet.vue`. -->
-    <iframe
-      :src="widgetUrl"
-      class="min-h-0 w-full flex-1 border-0"
-      title="Verify with the provider"
-      allow="payment *; camera *; microphone *; clipboard-write *"
-    />
-    <template v-if="cancellable || notice" #actions>
-      <WidgetCancel
-        :offered="cancellable"
-        :cancelling="cancelling"
-        :notice="notice"
-        @cancel="emit('cancel')"
-      />
-    </template>
-  </ScreenFrame>
+  <ProviderPageScreen
+    :heading="words.heading"
+    :terms="terms"
+    :status="words.status"
+    hint="Verified already? We’ll take it from here."
+    :open-label="words.openLabel"
+    :page-name="words.pageName"
+    can-open
+    :opening="opening"
+    :failure="failure"
+    cancel-label="Cancel withdrawal"
+    :cancellable="cancellable"
+    :notice="notice"
+    @open="emit('open')"
+    @cancel="emit('cancel')"
+  />
 </template>

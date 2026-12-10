@@ -408,7 +408,7 @@ describe("createPayment session", () => {
     session.dispose();
   });
 
-  it("cancel: sweeps a funded-but-unspent ephemeral above dust and clears the slot", async () => {
+  it("cancel: clears the slot of a funded-but-unspent ephemeral", async () => {
     const { harness, storage, session } = setup();
     await session.quote();
     await session.start({ payload: PAYLOAD });
@@ -416,8 +416,6 @@ describe("createPayment session", () => {
     harness.setBalance(50_000_000_000n); // funded; no timer advanced, so nothing spent
     await session.cancel();
 
-    expect(harness.stats.sweeps).toBe(1);
-    expect(harness.stats.lastSweepDest).toBe(RECIPIENT);
     expect(harness.stats.submits).toBe(0);
     const store = createFlowStore(storage, "dot-assethub", RECIPIENT);
     expect(await store.load()).toBeNull();
@@ -556,21 +554,6 @@ describe("createPayment session", () => {
     }
     second.session.dispose();
   });
-
-  it("cancel: dust-level balance is not swept, slot still cleared", async () => {
-    const { harness, storage, session } = setup();
-    await session.quote();
-    await session.start({ payload: PAYLOAD });
-
-    harness.setBalance(999_999_999n); // below the 0.1 DOT dust guard
-    await session.cancel();
-
-    expect(harness.stats.sweeps).toBe(0);
-    const store = createFlowStore(storage, "dot-assethub", RECIPIENT);
-    expect(await store.load()).toBeNull();
-    expect(session.getState().phase).toBe("idle");
-    session.dispose();
-  });
 });
 
 function setupDeliver(
@@ -637,7 +620,6 @@ describe("createPayment session, deliver mode", () => {
     // The whole ephemeral apparatus never engaged:
     expect(harness.stats.submits).toBe(0);
     expect(harness.stats.probes).toBe(0);
-    expect(harness.stats.sweeps).toBe(0);
     session.dispose();
   });
 
@@ -711,13 +693,12 @@ describe("createPayment session, deliver mode", () => {
     session.dispose();
   });
 
-  it("cancel clears the slot without sweeping: there is no ephemeral to drain", async () => {
-    const { harness, storage, session } = setupDeliver();
+  it("cancel clears the slot", async () => {
+    const { storage, session } = setupDeliver();
     await session.quote();
     await session.start();
     await session.cancel();
 
-    expect(harness.stats.sweeps).toBe(0);
     const store = createFlowStore(storage, "dot-assethub", RECIPIENT);
     expect(await store.load()).toBeNull();
     expect(session.getState().phase).toBe("idle");

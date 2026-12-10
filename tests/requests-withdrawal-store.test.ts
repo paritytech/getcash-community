@@ -57,6 +57,7 @@ const handoff = {
   landingHex: LANDING_HEX,
   rail: "direct" as const,
   tier: "pool" as const,
+  minLanding: "20000000",
   assetHubGenesis: "0xah",
   peopleGenesis: "0xpe",
   peopleParaId: 1004,
@@ -266,6 +267,42 @@ describe("requests store: withdrawals", () => {
     expect(await stored(REF)).toMatchObject({ status: { kind: "sent" } });
   });
 
+  it("keeps a withdrawal whose key pays the destination converting while the funds are on the key, and sent with what the key sent", async () => {
+    const seenAt = FIXTURE_NOW - 60_000;
+    const delivering = (overrides: Record<string, unknown>) =>
+      job({
+        deliver: true,
+        landed: true,
+        state: { fundsSeenAt: seenAt, submitted: true, received: "43151334329" },
+        ...overrides,
+      });
+    await seed([withdrawal()], {
+      [SESSION]: delivering({ phase: "deliver", leg: { paid: false } }),
+    });
+    const requests = useRequestsStore();
+    await requests.reconcile("boot");
+    expect(requests.get(REF)).toMatchObject({
+      status: { kind: "converting", at: FIXTURE_NOW, step: "deliver" },
+    });
+    expect(requests.get(REF)!.witnesses.worker).not.toHaveProperty("received");
+
+    await storage.write(
+      WITHDRAW_JOBS_KEY,
+      JSON.stringify({
+        [SESSION]: delivering({
+          phase: "done",
+          done: true,
+          leg: { paid: true, amount: "43041334329" },
+        }),
+      }),
+    );
+    await requests.reconcile("refresh");
+    expect(requests.get(REF)).toMatchObject({
+      status: { kind: "sent", at: FIXTURE_NOW },
+      witnesses: { worker: { done: true, received: "43041334329" } },
+    });
+  });
+
   it("gives a withdrawal job the surface never recorded a record from the hand-off it keeps", async () => {
     await seed([], { [SESSION]: job({ phase: "swap", state: { fundsSeenAt: STARTED + 1_000 } }) });
     const requests = useRequestsStore();
@@ -373,7 +410,7 @@ describe("requests store: withdrawals", () => {
     expect(await requests.cancelWithdrawal(REF, { readKeyCash: async () => 0n })).toBe("refused");
   });
 
-  it("switches a held withdrawal to the pool through the worker, its hand-off untouched", async () => {
+  it("switches a held withdrawal to the pool through the worker, its hand-off kept as it is and the pool's minimum sent to the worker", async () => {
     hosted.value = true;
     const call = vi.fn(async () => ({}));
     vi.doMock("../lib/worker-rpc", () => ({
@@ -404,12 +441,15 @@ describe("requests store: withdrawals", () => {
       await requests.reconcile("boot");
       expect(requests.get(REF)?.failure?.kind).toBe("held");
 
-      expect(await requests.switchWithdrawalToPool(REF)).toBe(true);
+      expect(await requests.switchWithdrawalToPool(REF, 19_000_000n)).toBe(true);
       const after = requests.get(REF) as WithdrawalRecord;
       expect(after.handoff).toEqual(psm);
       expect(after.status.kind).toBe("converting");
+      await requests.flush();
       expect(await stored(REF)).toMatchObject({ handoff: psm });
-      expect(call.mock.calls).toEqual([["switchWithdrawToPool", { sessionId: SESSION }]]);
+      expect(call.mock.calls).toEqual([
+        ["switchWithdrawToPool", { sessionId: SESSION, minLanding: "19000000" }],
+      ]);
     } finally {
       vi.doUnmock("../lib/worker-rpc");
     }
@@ -426,7 +466,7 @@ describe("requests store: withdrawals", () => {
     });
     const requests = useRequestsStore();
     await requests.reconcile("boot");
-    expect(await requests.switchWithdrawalToPool(REF)).toBe(false);
+    expect(await requests.switchWithdrawalToPool(REF, 19_000_000n)).toBe(false);
     expect(requests.get(REF)).toMatchObject({
       handoff,
       status: { kind: "failed" },

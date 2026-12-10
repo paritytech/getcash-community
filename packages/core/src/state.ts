@@ -37,8 +37,7 @@ export type MintProgress =
   | { step: "funded" }
   | { step: "minting"; attempt: number; of: number }
   | { step: "awaiting-consent" }
-  | { step: "verifying" }
-  | { step: "sweeping" };
+  | { step: "verifying" };
 
 export interface Receipt {
   readonly id: number | string;

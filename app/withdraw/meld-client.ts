@@ -32,8 +32,8 @@ function defaultClient(): MeldSellClient | null {
     return createMeldClient({
       baseUrl,
       fetchImpl: adapterFetch(),
-      // After KYC the provider lands the widget on the adapter's frameable return page, which
-      // tells a seller they are verified rather than that a payment arrived.
+      // After KYC the provider sends the seller to the adapter's return page, which tells them
+      // they are verified rather than that a payment arrived.
       redirectUrl: `${baseUrl.replace(/\/$/, "")}/meld/return?flow=sell`,
     });
   }

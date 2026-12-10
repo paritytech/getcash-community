@@ -3,10 +3,9 @@
 // the foreground, shows the buyer what is left to do, and hands off once the payment is approved.
 //
 // The two rails need different screens here, because the payment is made in different places. A
-// card is paid inside the provider's widget, which reports the payment itself. A bank transfer is
-// paid in the buyer's own banking app, from details the provider's page only displays — nothing
-// can observe it, so the transfer's own screen keeps its details up until the provider reports the
-// payment moving.
+// card is paid on the provider's page, outside the app. A bank transfer is paid in the buyer's own
+// banking app, from details the provider's page only displays — nothing can observe it, so the
+// transfer's own screen keeps the way to them up until the provider reports the payment moving.
 import { computed, onMounted, onUnmounted, ref } from "vue";
 import { useJourneyQuote } from "../../../composables/useJourneyQuote";
 import { useMeldHandoff } from "../../../composables/useMeldHandoff";
@@ -22,10 +21,8 @@ import { useSessionStore } from "../../../stores/session";
 import CancelTopUpScreen from "../../screens/CancelTopUpScreen.vue";
 import MeldBankTransferScreen from "./MeldBankTransferScreen.vue";
 import MeldFeeDetailsScreen from "./MeldFeeDetailsScreen.vue";
-import MeldPaySheet from "./MeldPaySheet.vue";
-import ScreenFrame from "../../ui/ScreenFrame.vue";
+import MeldPayPage from "./MeldPayPage.vue";
 import ScreenShell from "../../ui/ScreenShell.vue";
-import WidgetCancel from "../../ui/WidgetCancel.vue";
 import { devLog } from "~~/lib/log";
 
 const props = defineProps<{ topUp: FundingTopUp }>();
@@ -55,8 +52,6 @@ const showingFees = ref(false);
 const { quote, cashAmount } = useJourneyQuote(() => props.topUp);
 /** Whether the payment screen is showing: neither still opening nor unavailable. */
 const showingPayment = computed(() => !waiting.value && !unavailable.value);
-/** Edge to edge for the card widget only; the transfer's details take the screen's own gutter. */
-const showingWidget = computed(() => showingPayment.value && !isBank);
 // Not once the provider has filed a transaction: neither this app nor the adapter calls it off.
 const canCancel = computed(
   () =>
@@ -116,11 +111,9 @@ onUnmounted(() => {
 </script>
 
 <template>
-  <!-- The title and page padding are dropped while the card widget is up. -->
   <ScreenShell
     :back="!waiting && !requests.claiming && !session.cancelling"
-    :title="flow.confirmingCancel ? '' : showingFees ? 'Fees' : showingWidget ? '' : title"
-    :edge="showingWidget"
+    :title="flow.confirmingCancel ? '' : showingFees ? 'Fees' : title"
     @back="goBack"
   >
     <template
@@ -162,11 +155,11 @@ onUnmounted(() => {
       </p>
     </div>
 
-    <!-- The transfer may already be on its way and nothing here can see it, so the choice gets
+    <!-- The payment may already be on its way and nothing here can see it, so the choice gets
            the whole screen, exactly as it does on the journey. -->
     <CancelTopUpScreen
       v-else-if="flow.confirmingCancel"
-      kind="transfer"
+      :kind="isBank ? 'transfer' : 'card'"
       @confirm="cancelTopUp"
       @keep="flow.confirmingCancel = false"
     />
@@ -184,25 +177,21 @@ onUnmounted(() => {
       v-else-if="isBank"
       :country="country"
       step="details"
+      :quote="quote"
+      :cash-amount="cashAmount"
       :cancellable="canCancel"
       @fees="showingFees = true"
       @cancel="flow.confirmingCancel = true"
       @leave="emit('back')"
     />
 
-    <ScreenFrame v-else>
-      <MeldPaySheet :pay-url="session.meldPayUrl" />
-      <!-- No confirmation on the card: its charge is reported by the widget itself, so a
-             payment we cannot see is not a state this rail reaches. -->
-      <template v-if="canCancel || session.cancelNotice" #actions>
-        <WidgetCancel
-          :offered="canCancel"
-          :cancelling="session.cancelling"
-          :ready="session.cancelReady"
-          :notice="session.cancelNotice"
-          @cancel="cancelTopUp"
-        />
-      </template>
-    </ScreenFrame>
+    <MeldPayPage
+      v-else
+      method="card"
+      :quote="quote"
+      :cash-amount="cashAmount"
+      :cancellable="canCancel"
+      @cancel="flow.confirmingCancel = true"
+    />
   </ScreenShell>
 </template>

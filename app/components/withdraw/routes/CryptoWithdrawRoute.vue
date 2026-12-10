@@ -19,11 +19,15 @@ import { isDemoBuild } from "../../../utils/demo";
 import { requestRefKey, type RequestRef } from "../../../utils/request-index";
 import {
   ASSET_HUB_NETWORK,
-  formatLanding,
   landingAccountHex,
   type WithdrawDestination,
 } from "../../../withdraw/destinations";
-import { sameSale, type WithdrawFeeView } from "../../../withdraw/offers";
+import {
+  landingFigure,
+  sameSale,
+  type LandingFigure,
+  type WithdrawFeeView,
+} from "../../../withdraw/offers";
 import { withdrawalRequestRef } from "../../../withdraw/rows";
 import ScreenShell from "../../ui/ScreenShell.vue";
 import WithdrawAddressScreen from "../WithdrawAddressScreen.vue";
@@ -62,6 +66,9 @@ const destination = ref<WithdrawDestination | null>(null);
 const address = ref("");
 /** What arrives, formatted; null while quoting; undefined without a quote. */
 const receive = ref<string | null | undefined>(undefined);
+/** The figure behind `receive` and the least of it the hand-off holds the worker to, kept for
+ *  confirm; null without a quote. */
+const quoted = ref<LandingFigure | null>(null);
 /** The quote's fee split behind the summary's caption; null when it brought none. */
 const fees = ref<WithdrawFeeView | null>(null);
 /** The sale on Asset Hub the estimate was made for, frozen into the hand-off at confirm; null
@@ -71,8 +78,10 @@ const starting = ref(false);
 const startError = ref<string | null>(null);
 const busy = ref(false);
 const notice = ref<string | null>(null);
-/** What the pool would land for a held withdrawal; null until quoted. */
-const poolFigure = ref<string | null>(null);
+const ESTIMATE_CHANGED = "The estimate has changed. Review it and confirm again.";
+/** What the pool would land for a held withdrawal, and the least of it the switch holds the
+ *  worker to; null until quoted. */
+const poolFigure = ref<LandingFigure | null>(null);
 
 const record = computed(() => requests.foregroundWithdrawal);
 const amount = computed(() => props.selection?.amount ?? props.topUp?.amount ?? "");
@@ -150,8 +159,8 @@ function directRate(units: bigint, decimals: number, base: bigint, asset: string
 /** What the summary shows for a destination and keeps for confirm. */
 interface Estimate {
   sale: ConversionRoute;
-  /** Undefined when the sale stands but its figure could not be priced. */
-  receive: string | undefined;
+  /** Null when the sale stands but its figure could not be priced. */
+  figure: LandingFigure | null;
   fees: WithdrawFeeView | null;
 }
 
@@ -167,34 +176,40 @@ async function estimate(picked: WithdrawDestination, base: bigint): Promise<Esti
       : psmReserved(requests.openWithdrawals, picked.landing);
   const sale = await live.chooseWithdrawRoute(base, picked.landing, reserved);
   try {
-    // What the sale lands on Asset Hub in the token's decimals. Its fees are taken in CASH before
-    // the sale, so the drill-in shows them as CASH.
+    // What the destination receives in the token's decimals. The sale's fees are taken in CASH
+    // before it, so the drill-in shows them as CASH.
     const [units, feesCash] = await Promise.all([
-      live.quoteDirectReceive(base, sale),
+      live.quoteDirectDelivery(base, sale),
       live.directFeesCash(sale),
     ]);
     const landing = depositTokenOf(sale);
-    const receive = `${formatLanding(units, landing.decimals)} ${picked.asset}`;
+    const figure = landingFigure(
+      units,
+      live.directMinLanding(units),
+      landing.decimals,
+      picked.asset,
+    );
     return {
       sale,
-      receive,
+      figure,
       fees: {
         rows: [{ label: "Network fee", value: cashAmount(fmtCash(feesCash)) }],
-        receive,
+        receive: figure.receive,
         rate: directRate(units, landing.decimals, base, picked.asset),
       },
     };
   } catch (error: unknown) {
-    // The sale stands on its own: an estimate that cannot be priced hides the figure, as it
-    // always did, and does not hold the withdrawal back.
+    // An estimate that cannot be priced hides the figure. Confirm waits for one: the withdrawal
+    // is held to the least of the figure its user saw.
     devLog("withdraw", "receive estimate unavailable", error, "warn");
-    return { sale, receive: undefined, fees: null };
+    return { sale, figure: null, fees: null };
   }
 }
 
 function showEstimate(estimated: Estimate) {
   sale.value = estimated.sale;
-  receive.value = estimated.receive;
+  quoted.value = estimated.figure;
+  receive.value = estimated.figure?.receive;
   fees.value = estimated.fees;
 }
 
@@ -210,6 +225,7 @@ async function onAddress(entered: string) {
   const base = toCashBase(amount.value);
   fees.value = null;
   sale.value = null;
+  quoted.value = null;
   if (picked === null || base === null) {
     receive.value = undefined;
     return;
@@ -233,21 +249,30 @@ async function confirm() {
   if (picked === null || base === null || starting.value) return;
   trackAction("withdraw.confirm");
   const shown = sale.value;
+  const figure = quoted.value;
   starting.value = true;
   startError.value = null;
   try {
     // The sale is frozen next, so it is decided again on the chain as it stands: the PSM may have
-    // filled up since the summary. Nothing starts on a sale the summary did not show.
+    // filled up since the summary. Nothing starts on a sale the summary did not show, nor on a
+    // figure it did not: the hand-off holds the worker to the least of the one on screen, which it
+    // would refuse at a price whose floor is already under it.
+    const live = await import("~~/lib/withdraw-live");
     const [fresh, landingHex] = await Promise.all([
       estimate(picked, base),
-      landingAccountHex(address.value, async (h160) =>
-        (await import("~~/lib/withdraw-live")).readH160Account(h160),
-      ),
+      landingAccountHex(address.value, live.readH160Account),
     ]);
     if (leftSummary(picked) || sale.value !== shown) return;
-    if (shown === null || !sameSale(shown, fresh.sale)) {
+    const under =
+      figure !== null &&
+      fresh.figure !== null &&
+      !live.directFundable(fresh.figure.expected, fresh.sale, figure.minLanding);
+    if (shown === null || figure === null || !sameSale(shown, fresh.sale) || under) {
       showEstimate(fresh);
-      startError.value = "The estimate has changed. Review it and confirm again.";
+      startError.value =
+        fresh.figure === null
+          ? "The estimate is not available right now. Try again in a moment."
+          : ESTIMATE_CHANGED;
       return;
     }
     const outcome = await withdrawal.start({
@@ -256,6 +281,7 @@ async function confirm() {
       destination: { chain: picked.chain, asset: picked.asset, address: address.value },
       landingHex,
       sale: shown,
+      minLanding: figure.minLanding,
     });
     if (outcome.ref === null) {
       startError.value = outcome.reason;
@@ -312,11 +338,31 @@ const retry = () =>
     return withdrawal.retry(ref);
   }, "The withdrawal could not be restarted. Try again in a moment.");
 
-const switchToPool = () =>
-  act(
-    withdrawal.switchToPool,
-    "The withdrawal could not be moved to the pool. Try again in a moment.",
-  );
+/** The pool's figure for a held withdrawal at today's prices; null when it cannot be priced. */
+const quotePool = (ref: RequestRef): Promise<LandingFigure | null> =>
+  withdrawal.poolFigure(ref).catch((error: unknown) => {
+    devLog("withdraw", "pool estimate unavailable", error, "warn");
+    return null;
+  });
+
+const switchToPool = () => {
+  // The switch is held to the least of the figure on screen, so it waits for one.
+  const shown = poolFigure.value;
+  if (shown === null) return;
+  return act(async (ref) => {
+    // The figure on screen may be minutes old, so the pool is priced again: nothing is sent for a
+    // minimum the worker would already refuse, and the user decides on the figure as it is now.
+    const fresh = await quotePool(ref);
+    if (fresh === null) return false;
+    const live = await import("~~/lib/withdraw-live");
+    if (!live.directFundable(fresh.expected, { tier: "pool" }, shown.minLanding)) {
+      poolFigure.value = fresh;
+      notice.value = ESTIMATE_CHANGED;
+      return true;
+    }
+    return withdrawal.switchToPool(ref, shown);
+  }, "The withdrawal could not be moved to the pool. Try again in a moment.");
+};
 
 // A record that moves clears the line about the last action.
 watch(
@@ -340,15 +386,10 @@ watch(
     poolFigure.value = null;
     const held = record.value;
     if (key === null || held === null) return;
-    void withdrawal
-      .poolFigure(held.ref)
-      .then((figure) => {
-        // An answer that lands after the record moved on is for nobody.
-        if (heldKey.value === key) poolFigure.value = figure;
-      })
-      .catch((error: unknown) => {
-        devLog("withdraw", "pool estimate unavailable", error, "warn");
-      });
+    void quotePool(held.ref).then((figure) => {
+      // An answer that lands after the record moved on is for nobody.
+      if (heldKey.value === key) poolFigure.value = figure;
+    });
   },
   { immediate: true },
 );
@@ -365,6 +406,7 @@ watch(
     destination.value = ASSET_HUB_NETWORK.destinations.find((d) => d.asset === "USDC") ?? null;
     address.value = stage.address ?? "";
     receive.value = stage.receive;
+    quoted.value = null;
     fees.value = stage.fees ?? null;
     step.value = stage.step;
   },
@@ -411,6 +453,7 @@ onUnmounted(() => {
       :destination="destination"
       :address="address"
       :receive="receive"
+      :at-least="quoted?.atLeast"
       :fees="fees"
       :starting="starting"
       :error="startError"

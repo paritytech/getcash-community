@@ -241,7 +241,7 @@ function leaveJourney() {
  *
  * The failed request is left exactly where it is — it happened, and the list keeps it. Mounting
  * the package quotes again and opens a NEW funding request, which is the only way back into the
- * provider's widget: the old request's pay page is dead and will not take a second payment.
+ * provider's page: the old request's pay page is dead and will not take a second payment.
  */
 function startOverFromJourney() {
   const current = journey.value;

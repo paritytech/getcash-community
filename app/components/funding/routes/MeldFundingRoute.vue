@@ -1,8 +1,8 @@
 <script setup lang="ts">
-// Meld route for card and bank. Card picks the region, sees the quote, then pays inside the
-// provider's widget. Bank prices the transfer first and opens its request on Continue, then shows
-// the provider's details for the buyer to pay from their own banking app. Both hand off to the
-// journey once the payment is approved, asserted, or fails.
+// Meld route for card and bank. Card picks the region, sees the quote, then pays on the
+// provider's page, outside the app. Bank prices the transfer first and opens its request on
+// Continue, then the provider's page with the details to pay from the buyer's own banking app.
+// Both hand off to the journey once the payment is approved, asserted, or fails.
 import { computed, onMounted, onUnmounted, ref, watch } from "vue";
 import { corridorOptions, type CountryOption } from "~~/lib/supported";
 import { detectCountry, useDetectedCountry } from "../../../composables/useDetectedCountry";
@@ -19,14 +19,13 @@ import { useFlowStore } from "../../../stores/flow";
 import { useRequestsStore } from "../../../stores/requests";
 import { useSessionStore } from "../../../stores/session";
 import { useJourneyQuote } from "../../../composables/useJourneyQuote";
+import CancelTopUpScreen from "../../screens/CancelTopUpScreen.vue";
 import CurrencySelectScreen from "./CurrencySelectScreen.vue";
 import MeldBankTransferScreen from "./MeldBankTransferScreen.vue";
 import MeldFeeDetailsScreen from "./MeldFeeDetailsScreen.vue";
+import MeldPayPage from "./MeldPayPage.vue";
 import MeldPayScreen from "./MeldPayScreen.vue";
-import MeldPaySheet from "./MeldPaySheet.vue";
-import ScreenFrame from "../../ui/ScreenFrame.vue";
 import ScreenShell from "../../ui/ScreenShell.vue";
-import WidgetCancel from "../../ui/WidgetCancel.vue";
 
 const props = defineProps<{ selection: FundingSelection }>();
 const emit = defineEmits<FundingPackageEmits>();
@@ -84,24 +83,25 @@ if (isDemoBuild()) {
 }
 
 function goBack() {
-  if (showingCurrency.value) showingCurrency.value = false;
+  if (flow.confirmingCancel) flow.confirmingCancel = false;
+  else if (showingCurrency.value) showingCurrency.value = false;
   else if (showingFees.value) showingFees.value = false;
   // Back off the details is back to the summary; the request it opened stays, and Continue
   // returns to it rather than opening a second one.
   else if (bankStep.value === "details") bankStep.value = "summary";
   else emit("back");
 }
-/** The widget stage, card only: a request exists and the payment is still to be made. */
+/** The payment stage, card only: a request exists and the payment is still to be made. */
 const paying = computed(() => !isBank && flow.screen === "journey");
 useScreen(() => {
   if (session.resuming) return null;
   if (showingCurrency.value) return "region";
   if (showingFees.value) return "fees";
-  if (paying.value) return "top-up.card.widget";
+  if (paying.value) return "top-up.card.provider-page";
   return isBank ? "top-up.bank" : "top-up.card";
 });
-// The widget supersedes the drill-in (its template branch wins). Without this, a flow that moves
-// on while the fee screen is up leaves the flag set, and the next Back tap is silently spent
+// The payment stage supersedes the drill-in (its template branch wins). Without this, a flow that
+// moves on while the fee screen is up leaves the flag set, and the next Back tap is silently spent
 // clearing it instead of leaving.
 watch(paying, (now) => {
   if (!now) return;
@@ -121,9 +121,11 @@ const canCancel = computed(
     !requests.railSeen,
 );
 
-/** Performs the cancel. One that went through leaves for the selector; a declined one stays put. */
+/** Performs the cancel. One that went through leaves for the selector; a declined one returns to
+ *  the payment stage, where the store's notice says why. */
 async function cancelTopUp() {
   if (await session.cancelTopUp()) emit("back");
+  else flow.confirmingCancel = false;
 }
 
 /** The region the quote is priced in; matches what the picker shows as committed. */
@@ -184,10 +186,10 @@ async function pickCurrency(country: string) {
 }
 
 /**
- * Demo Skip: play the payment through from the start — the buyer leaving the widget, the provider
- * seeing the transaction, then settling it — so the timeline runs its whole length. The store
- * sends the deposit by faucet on the press and plays the provider's steps once it is out, or has
- * the mock harness drop it at the end.
+ * Demo Skip: play the payment through from the start — the buyer leaving the provider's page, the
+ * provider seeing the transaction, then settling it — so the timeline runs its whole length. The
+ * store sends the deposit by faucet on the press and plays the provider's steps once it is out, or
+ * has the mock harness drop it at the end.
  */
 function onSkip() {
   session.simulateMeldPayment();
@@ -222,11 +224,17 @@ onUnmounted(() => {
 </script>
 
 <template>
-  <!-- No title and no screen padding while the card widget is up; the back control stays. -->
   <ScreenShell
-    :title="paying ? '' : showingCurrency ? 'Choose payment country' : showingFees ? 'Fees' : title"
+    :title="
+      flow.confirmingCancel
+        ? ''
+        : showingCurrency
+          ? 'Choose payment country'
+          : showingFees
+            ? 'Fees'
+            : title
+    "
     :back="!requests.claiming && !session.resuming && !session.cancelling"
-    :edge="paying"
     @back="goBack"
   >
     <template
@@ -260,7 +268,7 @@ onUnmounted(() => {
       <p class="text-body-m text-fg-secondary">Opening your top-up…</p>
     </div>
     <!-- Bank: both steps in one component, with the drill-ins laid over them. It stays mounted
-           behind them — re-creating it would reload the provider's details page. -->
+           behind them, so a request being opened keeps its progress. -->
     <template v-else-if="isBank">
       <MeldFeeDetailsScreen
         v-if="showingFees"
@@ -283,6 +291,8 @@ onUnmounted(() => {
         v-show="!showingFees && !showingCurrency"
         :country="selectedCountry"
         :step="bankStep"
+        :quote="quote"
+        :cash-amount="cashAmount"
         @fees="showingFees = true"
         @currency="showingCurrency = true"
         @continue="bankStep = 'details'"
@@ -291,18 +301,22 @@ onUnmounted(() => {
         @change-amount="emit('changeAmount')"
       />
     </template>
-    <ScreenFrame v-else-if="paying">
-      <MeldPaySheet :pay-url="session.meldPayUrl" />
-      <template v-if="canCancel || session.cancelNotice" #actions>
-        <WidgetCancel
-          :offered="canCancel"
-          :cancelling="session.cancelling"
-          :ready="session.cancelReady"
-          :notice="session.cancelNotice"
-          @cancel="cancelTopUp"
-        />
-      </template>
-    </ScreenFrame>
+    <!-- The payment may already be made where nothing here can see it, so the choice gets the
+         whole screen. -->
+    <CancelTopUpScreen
+      v-else-if="paying && flow.confirmingCancel"
+      kind="card"
+      @confirm="cancelTopUp"
+      @keep="flow.confirmingCancel = false"
+    />
+    <MeldPayPage
+      v-else-if="paying"
+      method="card"
+      :quote="quote"
+      :cash-amount="cashAmount"
+      :cancellable="canCancel"
+      @cancel="flow.confirmingCancel = true"
+    />
     <MeldFeeDetailsScreen
       v-else-if="showingFees"
       :quote="quote"

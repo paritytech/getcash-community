@@ -41,7 +41,7 @@ export async function requestMeldDeposit(
   });
 
   // Prefer Meld's own hosted widget; fall back to the raw provider page.
-  const embedUrl = session.meldWidgetUrl ?? session.widgetUrl;
+  const payUrl = session.meldWidgetUrl ?? session.widgetUrl;
 
   return {
     channel: {
@@ -54,10 +54,9 @@ export async function requestMeldDeposit(
         assetSymbol: args.quote.source.assetSymbol,
         // Falls back to the resume window so core can re-attach the channel after a reload.
         expiresAt: session.expiresAt ?? Date.now() + RESUME_WINDOW_MS,
-        // The hosted pay page: the deposit screen opens this in a WebView for the fiat rail.
-        payUrl: embedUrl,
+        payUrl,
       },
     },
-    widgetUrl: embedUrl,
+    widgetUrl: payUrl,
   };
 }

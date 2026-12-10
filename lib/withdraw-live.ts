@@ -34,6 +34,7 @@ import {
   DEFAULT_WITHDRAW_SLIPPAGE_PCT,
   estimateDirectFeesCash,
   estimateRedeemFeeCash,
+  exactPaymentCost,
   exactPaymentFloor,
   PASEO_PEOPLE_POOL_ACCOUNT,
   PEOPLE_NATIVE,
@@ -278,6 +279,18 @@ export async function quoteDirectReceive(amount: bigint, sale: ConversionRoute):
   return stable;
 }
 
+/** What a direct withdrawal of `amount` CASH through `sale` brings to its destination, base units
+ *  of the asset it lands: what the sale lands on the key, less what the key's transfer on to the
+ *  destination costs it. The PSM tier's batch pays the destination itself, so what it lands is the
+ *  figure. 0 when nothing lands or the cost takes all of it. */
+export async function quoteDirectDelivery(amount: bigint, sale: ConversionRoute): Promise<bigint> {
+  const now = await saleNow(amount, sale);
+  if (now === null) return 0n;
+  if (sale.tier === "psm") return now.expected;
+  const cost = await paymentCost(now.api, now.expected, depositTokenOf(sale));
+  return now.expected > cost ? now.expected - cost : 0n;
+}
+
 // A fiat sale promises its provider an exact figure before the seller's KYC and pays it after, out
 // of a sale on Asset Hub that only runs then. On the pool tier that sale is held to the program's
 // floor of DEFAULT_WITHDRAW_SLIPPAGE_PCT below the quote of its moment, so the figure is what the
@@ -297,6 +310,12 @@ const PURSE_CHECK_MARGIN_PCT = 0.5;
 /** Room for the price to move while the seller verifies with the provider, percent. */
 const SALE_KYC_MARGIN_PCT = 1;
 
+/** `expected` less `slippagePct` of it, the worker's floor under a quote, and `marginPct` more. */
+function lessFloorAndMargin(expected: bigint, marginPct: number, slippagePct: number): bigint {
+  const keptPct = BigInt(Math.round((100 - slippagePct - marginPct) * 100));
+  return (expected * keptPct) / 10_000n;
+}
+
 /** The least `sale` lands of `expected`, in its token, as the worker will hold it: the program's
  *  floor of `slippagePct` under it on the pool tiers, with `marginPct` more under that; the figure
  *  itself on the PSM tier, whose rate is frozen on the sale. */
@@ -306,10 +325,25 @@ function saleFloor(
   marginPct: number,
   slippagePct: number = DEFAULT_WITHDRAW_SLIPPAGE_PCT,
 ): bigint {
-  if (sale.tier === "psm") return expected;
-  const keptPct = BigInt(Math.round((100 - slippagePct - marginPct) * 100));
-  return (expected * keptPct) / 10_000n;
+  return sale.tier === "psm" ? expected : lessFloorAndMargin(expected, marginPct, slippagePct);
 }
+
+/** The least a direct withdrawal's destination may receive of the `expected` its user confirmed,
+ *  in the landing asset, which the hand-off holds the worker to: the worker's floor and the
+ *  purse check's margin under the figure. On every tier, the PSM and dotUSD ones too: none sells
+ *  at a frozen price all the way, since the fee swap on People takes more CASH as its price
+ *  moves. */
+export const directMinLanding = (expected: bigint): bigint =>
+  lessFloorAndMargin(expected, PURSE_CHECK_MARGIN_PCT, DEFAULT_WITHDRAW_SLIPPAGE_PCT);
+
+/** Whether a direct withdrawal priced again at `expected` through `sale` still lands the
+ *  `minLanding` its user was shown, as the worker judges it before it spends anything: on the
+ *  least it holds `expected` to (`saleFloor`), not on the estimate itself. */
+export const directFundable = (
+  expected: bigint,
+  sale: ConversionRoute,
+  minLanding: bigint,
+): boolean => saleFloor(expected, sale, 0) >= minLanding;
 
 /** What `sale` lands of `amount` CASH today in its token, as the worker will size it, the fees it
  *  takes first and the Asset Hub it was read on; null when the fees take the whole amount. The
@@ -337,16 +371,8 @@ export interface MeldSaleSize {
 
 /** What paying `amount` of `token` out of the key costs beyond the amount, as the worker holds
  *  the sale to it: the transfer's fee with its headroom and what the key keeps to stay alive. */
-async function paymentCost(api: AssetHubApi, amount: bigint, token: TokenSpec): Promise<bigint> {
-  const floor = await exactPaymentFloor(
-    api,
-    FEE_ESTIMATE_ACCOUNT,
-    FEE_ESTIMATE_ACCOUNT,
-    amount,
-    token,
-  );
-  return floor - amount;
-}
+const paymentCost = (api: AssetHubApi, amount: bigint, token: TokenSpec): Promise<bigint> =>
+  exactPaymentCost(api, FEE_ESTIMATE_ACCOUNT, FEE_ESTIMATE_ACCOUNT, amount, token);
 
 /** The figure a sale of `amount` CASH through `sale` promises its provider, in the sale's token,
  *  and what it should send back. Throws when nothing is left for the figure. */
@@ -469,6 +495,8 @@ export function withdrawHandoff(args: {
   landingHex: string;
   rail: WithdrawalHandoffPayload["rail"];
   sale: ConversionRoute;
+  /** A direct withdrawal's `directMinLanding`. */
+  minLanding?: bigint;
   paymentExpiresAt: number;
   channel?: WithdrawalChannel;
   meld?: WithdrawalHandoffPayload["meld"];
@@ -476,6 +504,7 @@ export function withdrawHandoff(args: {
   return {
     ...(args.channel === undefined ? {} : { channel: args.channel }),
     ...(args.meld === undefined ? {} : { meld: args.meld }),
+    ...(args.minLanding === undefined ? {} : { minLanding: args.minLanding.toString() }),
     label: withdrawEntropyLabel(args.sourceId, args.n),
     keyAddress: args.key.address,
     keyPublicKeyHex: args.key.publicKeyHex,
@@ -533,10 +562,15 @@ export function skipWithdrawRail(worker: WorkerLike, sessionId: string): Promise
 }
 
 /** Tells the worker to sell a held withdrawal's CASH on the pool instead of redeeming it: the
- *  job's exit changes and the job is re-armed; its sale stays as the hand-off froze it. The worker
- *  refuses a job that is not held. */
-export function switchWithdrawToPool(worker: WorkerLike, sessionId: string): Promise<unknown> {
-  return worker.call("switchWithdrawToPool", { sessionId });
+ *  job's exit changes and the job is re-armed; its sale stays as the hand-off froze it, and the
+ *  pool is held to `minLanding`, the least it may land, while the hand-off keeps its own. The
+ *  worker refuses a job that is not held. */
+export function switchWithdrawToPool(
+  worker: WorkerLike,
+  sessionId: string,
+  minLanding: bigint,
+): Promise<unknown> {
+  return worker.call("switchWithdrawToPool", { sessionId, minLanding: minLanding.toString() });
 }
 
 /** Nudges the worker into a pass over its withdrawals. A run has stalled between wakes while the

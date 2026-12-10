@@ -5,11 +5,14 @@ export {
   DEFAULT_SLIPPAGE_PCT,
   DEFAULT_TICK_TIMEOUT_MS,
   DIRECT_SLIPPAGE_PCT,
+  DIRECT_STABLE_SLIPPAGE_PCT,
   FundingHeldError,
+  FundingPriceError,
   FundingShortfallError,
   FundingTrappedError,
   MAX_PROGRAM_REJECTIONS,
   MAX_PSM_REFUSALS,
+  directSlippagePct,
   discoverPool,
   discoverPools,
   freshTickState,
@@ -130,6 +133,7 @@ export {
   manualSourceIdOf,
 } from "./manual-rail";
 export type { ManualRailOptions, ManualSourceId } from "./manual-rail";
+export { ceilToTwoDecimals, formatTwoDecimals } from "./two-decimals";
 export { PASEO_ASSET_HUB_PARA_ID, PASEO_PEOPLE_PARA_ID, PASEO_UNDERLYING_ASSET_ID } from "./paseo";
 export { DepositUnpricedError, quoteDepositValue, sizingReads, ZERO_32 } from "./sizing";
 export type { DepositValue, SizingArgs } from "./sizing";

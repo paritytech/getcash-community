@@ -10,10 +10,19 @@ import {
   TRY_AGAIN,
   type FailureAction,
   type FailureDetails,
+  type GetBackAction,
   type PartFailure,
 } from "../app/funding/timeline/failure";
+import { listHeadline } from "../app/funding/timeline/list";
 import { meldBankRoute, meldCardRoute } from "../app/funding/timeline/meld";
 import { lastReached, LINE_LIMIT } from "../app/funding/timeline/model";
+import {
+  pricePrompt,
+  priceWaitStage,
+  type HeldDeposit,
+  type PricePrompt,
+  type PriceWaitStage,
+} from "../app/funding/timeline/price";
 import type { TimelineMessage, TimelineRoute } from "../app/funding/timeline/route";
 import { createTopUpTimelines, timelineRouteOf } from "../app/funding/timeline/timelines";
 import {
@@ -500,6 +509,138 @@ describe("top-up timeline, a deposit a fork took", () => {
     const view = openedTimeline(topUp, sentRoute, { now: LEFT + 2 * HOUR, watchingSince: SENT });
     expect(view.message).toEqual(normal("We've spotted your deposit"));
   });
+});
+
+describe("top-up timeline, a wait on the pool price", () => {
+  const seen: TopUpRecord["status"] = {
+    kind: "deposit-seen",
+    at: SENT,
+    assurance: "provisional",
+    via: "chain",
+  };
+  /** A top-up that took its deposit, whose worker waits on the price since `since`. */
+  const waiting = (since: number, worker: Partial<Worker> = {}): TopUpRecord =>
+    record({ status: seen }, { priceWaitSince: since, ...worker });
+
+  it.each([
+    ["no wait", record({ status: seen }, received), RECEIVED + HOUR, undefined],
+    ["under a minute", waiting(RECEIVED), RECEIVED + MINUTE - 1, "quiet"],
+    ["a minute", waiting(RECEIVED), RECEIVED + MINUTE, "trying"],
+    ["under 10 minutes", waiting(RECEIVED), RECEIVED + 10 * MINUTE - 1, "trying"],
+    ["10 minutes", waiting(RECEIVED), RECEIVED + 10 * MINUTE, "choosing"],
+    [
+      "10 minutes, with a stamp the worker renewed",
+      waiting(RECEIVED + 9 * MINUTE, received),
+      RECEIVED + 10 * MINUTE,
+      "choosing",
+    ],
+    [
+      "nothing once the top-up failed",
+      { ...waiting(RECEIVED), status: { kind: "failed", at: RECEIVED + HOUR, recoverable: true } },
+      RECEIVED + HOUR,
+      undefined,
+    ],
+  ] satisfies [string, TopUpRecord, number, PriceWaitStage | undefined][])(
+    "stages %s since Received",
+    (_, topUp, now, stage) => {
+      expect(priceWaitStage(topUp, now)).toBe(stage);
+    },
+  );
+
+  it.each([
+    [
+      "nothing for the first minute",
+      RECEIVED + MINUTE - 1,
+      "active",
+      normal("Converting your money to CASH"),
+      { text: "Adding to your balance", delayed: false },
+    ],
+    [
+      "the price moved from then on",
+      RECEIVED + MINUTE,
+      "delayed",
+      delay("Prices moved. Trying to match your quoted price."),
+      { text: "Price moved", delayed: true },
+    ],
+  ] satisfies [string, number, TimelineView["state"], TimelineMessage, object][])(
+    "says %s",
+    (_, now, state, message, headline) => {
+      const timeline = openedTimeline(waiting(RECEIVED), sentRoute, { now, watchingSince: now });
+      expect({ marks: marks(timeline.view), state: timeline.view.state }).toEqual({
+        marks: "●●●●○○○",
+        state,
+      });
+      expect(timeline.message).toEqual(message);
+      expect(listHeadline("card", timeline)).toEqual(headline);
+    },
+  );
+
+  const held = (symbol: string, buys: bigint): HeldDeposit => ({ amount: "16.08", symbol, buys });
+  const offer = (token: string, cash: string): PricePrompt => ({
+    message: delay(`The price moved. Your 16.08 ${token} buys ${cash} now.`),
+    detail: "Still trying. You can wait or continue.",
+    actions: [
+      { kind: "continue", cash },
+      { kind: "get-back", source: token, from: "deposit-account" },
+    ],
+  });
+
+  it.each([
+    ["nothing before the deposit is priced", cryptoRecord(), null, undefined],
+    [
+      "nothing while the deposit buys the 25 asked",
+      cryptoRecord(),
+      held("DOT", 25_000_000n),
+      undefined,
+    ],
+    ["what DOT buys now", cryptoRecord(), held("DOT", 23_300_000n), offer("DOT", "$23.30 CASH")],
+    ["what USDC buys now", cryptoRecord(), held("USDC", 24_990_000n), offer("USDC", "$24.99 CASH")],
+    ["nothing on a card top-up", record(), held("DOT", 23_300_000n), undefined],
+  ] satisfies [string, TopUpRecord, HeldDeposit | null, PricePrompt | undefined][])(
+    "offers %s",
+    (_, topUp, deposit, prompt) => {
+      expect(pricePrompt(topUp, deposit)).toEqual(prompt);
+    },
+  );
+
+  const SHORT = { kind: "short", asset: "DOT", amount: "1", at: SENT } as const;
+
+  it.each([
+    ["still awaited", {}, undefined],
+    ["short of the amount asked", { depositMismatch: SHORT }, undefined],
+    [
+      "expired short",
+      {
+        depositMismatch: SHORT,
+        status: { kind: "expired", at: SENT + DAY },
+        failure: { kind: "expired", step: "deposit", message: "expired", recoverable: false },
+      },
+      "✕○○○○○○",
+    ],
+  ] satisfies [string, Partial<TopUpRecord>, string | undefined][])(
+    "does not take the worker's stamp for a direct deposit %s",
+    (_, facts, expected) => {
+      const direct: TopUpRecord = {
+        ...cryptoRecord(),
+        ...facts,
+        witnesses: {
+          worker: {
+            known: true,
+            phase: "await-native",
+            done: false,
+            fundsSeenAt: null,
+            priceWaitSince: SENT,
+            lastTickAt: SENT,
+            at: SENT,
+          },
+        },
+      };
+      const now = SENT + DAY + HOUR;
+      expect(priceWaitStage(direct, now)).toBeUndefined();
+      const timeline = topUpTimeline(direct, directRoute, { now, watchingSince: SENT });
+      expect(timeline && marks(timeline.view)).toBe(expected);
+    },
+  );
 });
 
 describe("top-up timeline, Sent on the provider routes", () => {
@@ -1153,6 +1294,68 @@ describe("top-up timeline, failures", () => {
         action,
         details: { provider: "Meld", reference: REFERENCE },
       });
+    },
+  );
+
+  /** What makes the card fixture a direct deposit of DOT. */
+  const directDot = (): Pick<TopUpRecord, "ref" | "asset"> => {
+    const { ref, asset } = cryptoRecord();
+    return { ref, asset };
+  };
+  /** `polkadot` for a direct deposit of DOT. */
+  const directPolkadot = (facts: Partial<TopUpRecord>, cause: string): TopUpRecord =>
+    polkadot({ ...directDot(), ...facts }, cause);
+  const DOT_BACK: GetBackAction = { kind: "get-back", source: "DOT", from: "deposit-account" };
+
+  it.each([
+    ["nothing on a first failure", directPolkadot({}, "held"), undefined],
+    ["the deposit back when a retry is held too", directPolkadot({ retries: 1 }, "held"), DOT_BACK],
+    [
+      "the deposit back when a retry runs out of time too",
+      directPolkadot({ retries: 1 }, "timeout"),
+      DOT_BACK,
+    ],
+    [
+      "nothing once the CASH is on People",
+      directPolkadot({ retries: 1, converted }, "shortfall"),
+      undefined,
+    ],
+    ["nothing on a card top-up", polkadot({ retries: 1 }, "held"), undefined],
+  ] satisfies [string, TopUpRecord, GetBackAction | undefined][])(
+    "under Try again, offers %s",
+    (_, topUp, fallback) => {
+      const failure = failureOf(topUp);
+      expect(failure?.action).toEqual(TRY_AGAIN);
+      expect(failure?.fallback).toEqual(fallback);
+    },
+  );
+
+  /** A top-up past its deposit whose worker stopped a wait on the price with `cause`. */
+  const stoppedOnPrice = (facts: Partial<TopUpRecord>, cause: string): TopUpRecord =>
+    failed(record(facts, { failure: cause, priceWaitSince: RECEIVED }), {
+      kind: "mint",
+      step: "swap",
+      recoverable: true,
+    });
+  const PAUSED = "This top-up is paused. Your DOT is on its own account.";
+
+  it.each([
+    ["pauses a direct deposit the window ended", directDot(), "expired", PAUSED, DOT_BACK],
+    ["pauses a direct deposit the buyer stopped", directDot(), "cancelled", PAUSED, DOT_BACK],
+    [
+      "words a card top-up as before",
+      {},
+      "expired",
+      `We couldn't add CASH to your balance. ${SAFE}`,
+      undefined,
+    ],
+  ] satisfies [string, Partial<TopUpRecord>, string, string, GetBackAction | undefined][])(
+    "%s on a wait on the price",
+    (_, facts, cause, text, fallback) => {
+      const timeline = createTopUpTimelines()(stoppedOnPrice(facts, cause), NOW);
+      expect(timeline && marks(timeline.view)).toBe("●●●●✕○○");
+      expect(timeline?.failure).toMatchObject({ text, action: TRY_AGAIN });
+      expect(timeline?.failure?.fallback).toEqual(fallback);
     },
   );
 });

@@ -4,7 +4,12 @@ import { getMeldStatus } from "./status";
 
 function clientReturning(
   status: string,
-  extra?: { providerStatus?: string; sourceAmount?: string; fiat?: string },
+  extra?: {
+    providerStatus?: string;
+    sourceAmount?: string;
+    fiat?: string;
+    buyerReturnedAt?: number;
+  },
 ): MeldClientLike {
   return {
     getAssets: async () => [],
@@ -167,5 +172,12 @@ describe("getMeldStatus", () => {
       "transaction_seen",
     );
     expect((await getMeldStatus(clientReturning("settled"), "funding-1")).raw).toBe("settled");
+  });
+
+  it("carries when the provider sent the buyer back, whatever the status", async () => {
+    for (const status of ["session_opened", "transaction_seen", "failed"]) {
+      const client = clientReturning(status, { buyerReturnedAt: 1_700_000_000_000 });
+      expect((await getMeldStatus(client, "funding-1")).buyerReturnedAt).toBe(1_700_000_000_000);
+    }
   });
 });

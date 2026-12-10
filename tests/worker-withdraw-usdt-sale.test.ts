@@ -155,7 +155,7 @@ const handoff = (overrides: Record<string, unknown> = {}) => ({
   peopleParaId: 1004,
   assetHubParaId: 1000,
   poolAccount: "5Pool",
-  slippagePct: 5,
+  slippagePct: 0.5,
   paymentExpiresAt: NOW + DAY,
   channel,
   meld: { baseUrl: "https://adapter.test", productId: "getcash.dev" },
@@ -266,8 +266,8 @@ describe("a direct fiat sale of USDT", () => {
     await engine.tickAllWithdraw();
     expect(mocks.channel).toHaveBeenCalledWith("funding-sell-1");
     expect(mocks.payRailExact).toHaveBeenCalledTimes(1);
-    const [, handoffPaid, amount] = mocks.payRailExact.mock.calls[0]!;
-    expect(handoffPaid).toMatchObject({ id: "funding-sell-1", address: DEPOSIT });
+    const [, paidTo, amount] = mocks.payRailExact.mock.calls[0]!;
+    expect(paidTo).toBe(DEPOSIT);
     expect(amount).toBe(25_000_000n);
     expect(storedJob().leg.paid).toBe(true);
   });

@@ -1,6 +1,6 @@
 <script setup lang="ts">
-// The Meld package's first screen: region, the quote it produced, and Continue into the provider
-// widget. The method is fixed by the route; the region is the buyer's only choice. A price that
+// The Meld package's first screen: region, the quote it produced, and Continue to the provider's
+// page. The method is fixed by the route; the region is the buyer's only choice. A price that
 // could not be had takes the whole screen, in the two steps every quote screen shows.
 import { computed, onMounted, ref, watch } from "vue";
 import { ChevronRight } from "lucide-vue-next";
@@ -20,6 +20,7 @@ import SkeletonBlock from "../../ui/SkeletonBlock.vue";
 import SkeletonRow from "../../ui/SkeletonRow.vue";
 import AmountOutOfRange from "../AmountOutOfRange.vue";
 import MethodUnavailable from "../MethodUnavailable.vue";
+import MeldContinueLabel from "./MeldContinueLabel.vue";
 import { devLog } from "~~/lib/log";
 import { trackAction } from "~~/lib/telemetry";
 import { cashAmount } from "../../../utils/cash";
@@ -140,6 +141,7 @@ async function next() {
   startError.value = null;
   try {
     await session.start();
+    void session.openMeldPayPage();
   } catch (e) {
     devLog("meld", "could not start the payment", e, "warn");
     startError.value = sessionFailed(e, {
@@ -236,7 +238,8 @@ async function next() {
 
     <template #actions>
       <PillButton class="w-full" :disabled="!canContinue" @click="next">
-        {{ starting ? "Starting…" : "Continue" }}
+        <template v-if="starting">Starting…</template>
+        <MeldContinueLabel v-else />
       </PillButton>
       <PoweredBy provider="Meld" />
     </template>

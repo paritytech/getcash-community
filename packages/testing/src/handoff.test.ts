@@ -3,7 +3,6 @@
 import {
   createFlowStore,
   createPayment,
-  DUST_GUARD_PLANCKS,
   FLOW_SCHEMA_VERSION,
   PaymentError,
   type EntropyPort,
@@ -50,7 +49,7 @@ function setup(
   } = {},
 ): Setup {
   const fake = createFakeHandoff(opts.handoff);
-  const harness = createFakeHarness(opts.harness); // supplies the ChainPort (balance + sweep)
+  const harness = createFakeHarness(opts.harness); // supplies the ChainPort (balance)
   const rail = createFakeRail(opts.rail);
   const storage = opts.storage ?? createMemoryAdapter();
   const session = createPayment({
@@ -391,7 +390,6 @@ describe("createPayment session, handoff mode", () => {
     // Cancel must not clear the slot under the live claim.
     await session.cancel();
     expect(session.getState().phase).toBe("working");
-    expect(harness.stats.sweeps).toBe(0);
 
     // The user taps Claim: the flow completes and the receipt is kept.
     fake.confirmConsent();
@@ -498,35 +496,6 @@ describe("createPayment session, handoff mode", () => {
     await session.quote();
     // A CASH budget paired with a port that cannot read it fails at start().
     await expect(session.start()).rejects.toThrow(/not wired/);
-    session.dispose();
-  });
-
-  it("cancel default sweeps any leftover: the DOT dust guard does not apply to handoff", async () => {
-    const { harness, session } = setup();
-    await session.ready;
-    await session.quote();
-    await session.start();
-    harness.setBalance(1_000n); // far below DUST_GUARD_PLANCKS AND below the settle gate
-    await vi.advanceTimersByTimeAsync(6_000);
-    await flush();
-    expect(session.getState().phase).toBe("awaiting-deposit");
-
-    await session.cancel();
-    expect(harness.stats.sweeps).toBe(1);
-    session.dispose();
-  });
-
-  it("cancelDustThreshold suppresses the sweep at or below it", async () => {
-    const { harness, session } = setup({ config: { cancelDustThreshold: 2_000n } });
-    await session.ready;
-    await session.quote();
-    await session.start();
-    harness.setBalance(1_000n);
-    await vi.advanceTimersByTimeAsync(6_000);
-    await flush();
-
-    await session.cancel();
-    expect(harness.stats.sweeps).toBe(0);
     session.dispose();
   });
 
@@ -687,21 +656,19 @@ describe("createPayment session, handoff mode", () => {
     session.dispose();
   });
 
-  it("cancel: sweeps the ephemeral back to the recipient above dust and clears the slot", async () => {
+  it("cancel: clears the slot of a partially funded ephemeral without settling", async () => {
     const { fake, harness, storage, session } = setup();
     await session.ready;
     await session.quote();
     await session.start();
 
-    // Partially funded: above the dust guard, below the settle gate; never fires the handoff.
-    harness.setBalance(DUST_GUARD_PLANCKS * 2n);
+    // Partially funded: below the settle gate; never fires the handoff.
+    harness.setBalance(AMOUNT / 2n);
     await vi.advanceTimersByTimeAsync(6_000);
     await flush();
     expect(session.getState().phase).toBe("awaiting-deposit");
 
     await session.cancel();
-    expect(harness.stats.sweeps).toBe(1);
-    expect(harness.stats.lastSweepDest).toBe(RECIPIENT);
     expect(fake.stats.settles).toBe(0);
     const store = createFlowStore(storage, "dot-assethub", RECIPIENT);
     expect(await store.load()).toBeNull();

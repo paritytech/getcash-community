@@ -24,17 +24,23 @@ import {
   type DepositValue,
   type FundingStep,
 } from "@getsome/funding";
+import { useProviderPage } from "../composables/useProviderPage";
 import { depositWindowFor } from "../funding/config";
 import { formatFundingAmount } from "../funding/selection";
 import {
+  conversionRouteOf,
+  depositHeldOf,
   effectiveSourceId,
+  isDirectDeposit,
   isTopUp,
   railProviderOf,
   routeOf,
+  type DepositMismatchState,
   type TopUpRecord,
   type WorkerHandoffPayload,
 } from "../funding/requests/model";
 import type { DepositMismatch } from "../funding/deposit-mismatch";
+import { priceWaitStage, type HeldDeposit } from "../funding/timeline/price";
 import {
   createFakeMeldClient,
   createMeldClient,
@@ -49,9 +55,9 @@ import {
   type MeldQuoteRaw,
 } from "@getsome/meld";
 import { CASH_DECIMALS } from "@getsome/people";
-import { meldPaymentMethod, resolveMeldRegion } from "~~/lib/region";
 import { adapterFetch } from "~~/lib/adapter-fetch";
 import {
+  CatalogUnread,
   countryName,
   fetchCorridor,
   DEFAULT_MELD_DESTINATION,
@@ -88,7 +94,7 @@ import {
   type DepositAsset,
 } from "~~/lib/config";
 import { requestCreated } from "../funding/requests/telemetry";
-import { useRequestsStore } from "./requests";
+import { useRequestsStore, withFreshDepositWindow } from "./requests";
 import { devLog } from "~~/lib/log";
 import { trackAction } from "~~/lib/telemetry";
 import { failureCauseOf, reportQuoteFailure, type QuoteRail } from "../funding/quote-failure";
@@ -121,6 +127,16 @@ type MeldMethodRail = { paymentMethodType: string; rail: FundingRail };
  *  it was priced in. */
 type MeldRouteQuote = LiveQuote & { corridor: SupportedCorridor; country: string };
 
+/** A deposit the buyer decides on: the token on the request's account and its base units, under a
+ *  key that changes with either. `mismatch` is absent for a top-up that waits on the price. */
+type DepositOffer = {
+  record: TopUpRecord;
+  key: string;
+  asset: string;
+  amount: string;
+  mismatch?: DepositMismatchState;
+};
+
 /** Persisted per request; enough to re-open it. */
 export interface ActiveFlowRecord {
   amountHuman: string;
@@ -147,14 +163,14 @@ export interface ActiveFlowRecord {
   /** Timestamp of the first deposit seen on the burner. */
   funded?: number;
   /**
-   * Meld: when the buyer finished the provider widget. A re-open resumes onto the conversion
+   * Meld: when the buyer finished on the provider's page. A re-open resumes onto the conversion
    * screen.
    */
   meldSubmittedAt?: number;
   /** Timestamp of the claim. A settled record is kept as history; nothing drives or resumes it. */
   settledAt?: number;
-  /** Amount claimed, in base units. The claim sweeps the whole burner, so this can exceed the
-   *  typed amount. */
+  /** Amount claimed, in base units. More than the target can land on the burner and be claimed,
+   *  so this can exceed the typed amount. */
   claimed?: string;
   /** Meld fiat requests only: the adapter's funding-request id, used to resume the status poll
    *  after a reload. */
@@ -304,6 +320,9 @@ function meldMintFeeFiat(raw: MeldQuoteRaw, sizing: PsmFundingSizing): string | 
 /** Half a cent: below this the split and the total still round to the same figure. */
 const FEE_SPLIT_TOLERANCE = 0.005;
 
+const CANCEL_UNCONFIRMED =
+  "Couldn't confirm this top-up can still be cancelled, so nothing was cancelled. Please try again.";
+
 /**
  * Reports a rail total its own components do not account for.
  *
@@ -392,7 +411,7 @@ export const useSessionStore = defineStore("session", () => {
   /** The selected country's corridor: its resolved fiat and the methods it routes. Null when
    *  discovery is unreachable. */
   const meldCorridor = shallowRef<SupportedCorridor | null>(null);
-  /** The provider widget URL recovered when resuming a Meld request; null unless a resume found a
+  /** The provider's page recovered when resuming a Meld request; null unless a resume found a
    *  live one. */
   const meldResumeWidgetUrl = ref<string | null>(null);
   /** True while a re-opened request is still asking the adapter for its pay page. Absence of a
@@ -503,6 +522,7 @@ export const useSessionStore = defineStore("session", () => {
     meldFundingRequestId = null;
     meldServiceProvider = null;
     meldStatusClient = null;
+    meldPayPage.failure.value = null;
     cancelNotice.value = null;
     sub?.unsubscribe();
     sub = null;
@@ -715,31 +735,10 @@ export const useSessionStore = defineStore("session", () => {
     return meldCountry.value ?? "US";
   }
 
-  /** A corridor synthesized from the static region map, for when live discovery is unreachable.
-   *  Bounds are blank. */
-  function staticCorridor(region: { country: string; fiat: string }): SupportedCorridor {
-    const methods = (["card", "bank"] as const).flatMap((cat) => {
-      const pmt = meldPaymentMethod(cat, region.country);
-      return pmt === null
-        ? []
-        : [
-            {
-              paymentMethodType: pmt,
-              category: cat,
-              min: "",
-              max: "",
-              currency: region.fiat,
-              providers: [],
-            },
-          ];
-    });
-    return { country: region.country, fiat: region.fiat, methods };
-  }
-
   /**
    * Builds a Meld rail for each method of the chosen category the region can take right now, in
    * the corridor's order, for the token the route delivers; or signals that none is routed. The
-   * corridor read is that token's.
+   * corridor read is that token's; unread, it throws `CatalogUnread`.
    */
   async function buildMeldRails(route: ConversionRoute): Promise<
     | {
@@ -756,16 +755,14 @@ export const useSessionStore = defineStore("session", () => {
     const sourceId: SourceId = uiMethod === "card" ? "meld-card" : "meld-bank";
     const country = effectiveMeldCountry();
     const token = meldTokenOf(depositTokenOf(route));
-    // The live corridor is authoritative when discovery is reachable. Otherwise fall back to the
-    // static region map as a whole {country, fiat} tuple with a synthetic corridor. The caller
-    // assigns `meldCorridor` after its epoch guard.
-    const live = await fetchCorridor(token.meldAsset, country);
-    const region = live === null ? resolveMeldRegion(country) : { country, fiat: live.fiat };
-    const corridor = live ?? staticCorridor(region);
+    // The caller assigns `meldCorridor` after its epoch guard.
+    const corridor = await fetchCorridor(token.meldAsset, country);
+    if (corridor === null) throw new CatalogUnread();
+    const region = { country, fiat: corridor.fiat };
     const [first, ...rest] = methodsFor(corridor, uiMethod);
     if (first === undefined) return { unavailable: true, corridor };
     const meldBaseUrl = import.meta.env.VITE_MELD_BASE_URL as string | undefined;
-    // Land the widget on the adapter's frameable return page.
+    // Where the provider sends the buyer when they are done.
     const redirectUrl = meldBaseUrl ? `${meldBaseUrl}/meld/return` : undefined;
     const baseClient = meldBaseUrl
       ? createMeldClient({
@@ -1004,7 +1001,7 @@ export const useSessionStore = defineStore("session", () => {
     }
     loading.value = true;
     try {
-      // Mock world: quote, session and widget are real; settlement is simulated by the harness.
+      // Mock world: quote, session and provider page are real; settlement is simulated by the harness.
       if (!isHosted()) {
         // The tier first: the rail is built for the asset the tier delivers.
         const route = await chooseQuoteRoute(amountBase.value);
@@ -1944,9 +1941,10 @@ export const useSessionStore = defineStore("session", () => {
       mock.value.harness.setSettlementBalance(amountBase.value);
   }
 
-  // A direct deposit that is not the one asked: the sheet's figures, Continue, and the key.
+  // A direct deposit the buyer decides on, one that is not the one asked or one the price no
+  // longer covers: its figures, Continue, and the key.
 
-  /** What the mismatch on screen converts to, and when it was priced; `route` is the route the
+  /** What the deposit on offer converts to, and when it was priced; `route` is the route the
    *  deposit takes if the buyer continues, and a null `value` means it cannot be converted. */
   const mismatchPrice = shallowRef<{
     key: string;
@@ -1956,38 +1954,62 @@ export const useSessionStore = defineStore("session", () => {
   } | null>(null);
   /** How long a price stays good for Continue; an older one is taken again first. */
   const MISMATCH_PRICE_FRESH_MS = 120_000;
-  const priceIsFresh = (key: string): boolean =>
-    mismatchPrice.value?.key === key &&
-    Date.now() - mismatchPrice.value.at < MISMATCH_PRICE_FRESH_MS;
+  const priceIsFresh = (key: string, now = Date.now()): boolean =>
+    mismatchPrice.value?.key === key && now - mismatchPrice.value.at < MISMATCH_PRICE_FRESH_MS;
   /** Continue is on its way. */
   const acceptingMismatch = ref(false);
-  /** Why the last Continue did not go through. */
+  /** Why the last Continue, or the last stop of a wait on the price, did not go through. */
   const mismatchError = ref<string | null>(null);
 
-  /** The mismatch on the request on screen, while it still waits for its deposit. */
-  const foregroundMismatch = computed(() => {
+  /** The request on screen is a direct deposit whose wait on the price is the buyer's to decide.
+   *  Read apart, so that the offer moves with the record and not with the second hand. */
+  const priceChoice = computed(() => {
     const record = requests.foregroundRecord;
-    const m = record?.depositMismatch;
-    if (!record || !m || requests.phase !== "awaiting-deposit" || !record.deposit) return null;
-    const key = `${requestRefKey(record.ref)}|${m.kind}|${m.asset}|${m.amount}`;
-    return { record, key, mismatch: m };
+    return (
+      record !== null &&
+      isDirectDeposit(record) &&
+      priceWaitStage(record, requests.tick) === "choosing"
+    );
+  });
+
+  /** The deposit on the request on screen that the buyer decides on: a mismatch, while the
+   *  request still waits for its deposit, or what the app last read on the account of a direct
+   *  deposit, once its wait on the price is the buyer's to decide. */
+  const foregroundOffer = computed<DepositOffer | null>(() => {
+    const record = requests.foregroundRecord;
+    if (!record?.deposit) return null;
+    const ref = requestRefKey(record.ref);
+    // A top-up that waits on the price took its deposit: a mismatch still on it is a past one.
+    if (priceChoice.value) {
+      const held = depositHeldOf(record);
+      if (held === undefined || held === 0n) return null;
+      const asset = record.deposit.assetSymbol;
+      return { record, key: `${ref}|price|${asset}|${held}`, asset, amount: held.toString() };
+    }
+    const m = record.depositMismatch;
+    if (!m || requests.phase !== "awaiting-deposit") return null;
+    const key = `${ref}|${m.kind}|${m.asset}|${m.amount}`;
+    return { record, key, asset: m.asset, amount: m.amount, mismatch: m };
   });
 
   /** A base-unit figure in a direct token, as the deposit screen writes it. */
   const formatDirect = (amount: string, asset: string): string =>
     formatFundingAmount(BigInt(amount), directTokenNamed(asset)?.token.decimals ?? CASH_DECIMALS);
 
-  /** What arrived on the request on screen that did not match, in any phase; the recovery guide
-   *  names it after the request has ended too. */
+  /** What is on the account of the request on screen: the deposit on offer, else what arrived
+   *  that did not match, in any phase; the recovery guide names it after the request has ended
+   *  too. */
   const depositLanded = computed(() => {
-    const m = requests.foregroundRecord?.depositMismatch;
-    return m ? { amount: formatDirect(m.amount, m.asset), symbol: m.asset } : null;
+    const landed = foregroundOffer.value ?? requests.foregroundRecord?.depositMismatch;
+    return landed
+      ? { amount: formatDirect(landed.amount, landed.asset), symbol: landed.asset }
+      : null;
   });
 
   /** The sheet's figures for the mismatch on screen, or null when there is none. */
   const depositMismatch = computed<DepositMismatch | null>(() => {
-    const current = foregroundMismatch.value;
-    if (current === null || depositLanded.value === null) return null;
+    const current = foregroundOffer.value;
+    if (current?.mismatch === undefined || depositLanded.value === null) return null;
     const { record, key, mismatch } = current;
     const price = mismatchPrice.value?.key === key ? mismatchPrice.value : null;
     return {
@@ -2017,13 +2039,15 @@ export const useSessionStore = defineStore("session", () => {
   const MISMATCH_REPRICE_MS = 10_000;
 
   /**
-   * Prices the mismatch on screen and leaves the answer for the sheet. A read that fails is not
-   * an answer: nothing is stored, so the sheet keeps checking, and it is tried again while the
-   * same mismatch is on screen. Only the hosted app records a mismatch.
+   * Prices the deposit on offer and leaves the answer for its screen. A top-up that waits on the
+   * price keeps its own route. A read that fails is not an answer: nothing is stored, so the
+   * sheet keeps checking, and it is tried again while the same offer is on screen. Only the
+   * hosted app records a mismatch or a wait.
    */
-  async function priceMismatch(record: TopUpRecord, key: string): Promise<void> {
+  async function priceMismatch({ record, key, amount, mismatch }: DepositOffer): Promise<void> {
     try {
-      const route = await routeForMismatch(record);
+      const route =
+        mismatch === undefined ? conversionRouteOf(record) : await routeForMismatch(record);
       let value: DepositValue | null = null;
       if (route !== null) {
         const [{ connectChain, ASSET_HUB, PEOPLE }, funding] = await Promise.all([
@@ -2038,38 +2062,64 @@ export const useSessionStore = defineStore("session", () => {
             peopleParaId: funding.PASEO_PEOPLE_PARA_ID,
             probeAddress: record.deposit!.address,
             route,
-            deposit: BigInt(record.depositMismatch!.amount),
-            slippagePct: funding.DIRECT_SLIPPAGE_PCT,
+            deposit: BigInt(amount),
+            slippagePct: funding.directSlippagePct(route),
           });
         } catch (e) {
           // A deposit the pool cannot price is an answer, as one below its fees is.
           if (!(e instanceof funding.DepositUnpricedError)) throw e;
         }
       }
-      if (foregroundMismatch.value?.key === key) {
+      if (foregroundOffer.value?.key === key) {
         mismatchPrice.value = { key, at: Date.now(), route, value };
       }
     } catch (e) {
       devLog("coinage", "could not price the deposit that arrived; trying again", e, "warn");
       setTimeout(() => {
-        const current = foregroundMismatch.value;
-        if (current?.key === key && mismatchPrice.value?.key !== key) {
-          void priceMismatch(current.record, key);
-        }
+        const current = foregroundOffer.value;
+        if (current?.key === key && !priceIsFresh(key)) void priceMismatch(current);
       }, MISMATCH_REPRICE_MS);
     }
   }
 
   watch(
-    () => foregroundMismatch.value?.key ?? null,
+    () => foregroundOffer.value?.key ?? null,
     (key) => {
       mismatchError.value = null;
-      const current = foregroundMismatch.value;
+      const current = foregroundOffer.value;
       if (key === null || current === null || priceIsFresh(key)) return;
       mismatchPrice.value = null;
-      void priceMismatch(current.record, key);
+      void priceMismatch(current);
     },
     { immediate: true },
+  );
+
+  /** What the deposit of a top-up waiting on the price buys now, for the timeline's prompt; null
+   *  until it is priced, and when it cannot be converted. */
+  const heldDeposit = computed<HeldDeposit | null>(() => {
+    const current = foregroundOffer.value;
+    const price = mismatchPrice.value;
+    if (!current || current.mismatch || price?.key !== current.key || !price.value) return null;
+    const { amount, asset } = current;
+    return { amount: formatDirect(amount, asset), symbol: asset, buys: price.value.receive };
+  });
+
+  // The timeline says what the deposit buys now for as long as the wait lasts: its price is taken
+  // again once it has aged, and stays on screen until the new one arrives.
+  watch(
+    () => {
+      const current = foregroundOffer.value;
+      return (
+        current !== null &&
+        current.mismatch === undefined &&
+        mismatchPrice.value?.key === current.key &&
+        !priceIsFresh(current.key, requests.tick)
+      );
+    },
+    (aged) => {
+      const current = foregroundOffer.value;
+      if (aged && current !== null) void priceMismatch(current);
+    },
   );
 
   /** The hand-off the worker converts a continued deposit with: the request's own, with the new
@@ -2085,6 +2135,7 @@ export const useSessionStore = defineStore("session", () => {
       quotedDeposit: _q,
       tier: _t,
       keepAliveNative: _k,
+      askRoundingNative: _r,
       ...rest
     } = handoff;
     return {
@@ -2100,23 +2151,26 @@ export const useSessionStore = defineStore("session", () => {
   }
 
   /**
-   * Continues the request on screen with what arrived: the worker's job takes the new target and
-   * route, then the record does, and the deposit watch starts over in the token that arrived.
-   * The next reading covers the new ask, so the request moves on from there as any deposit does.
-   * A price that has aged is taken again first and shown, so the buyer continues on the figure
-   * they see. False, with the reason on `mismatchError` when there is one, when it did not go.
+   * Continues the request on screen with the deposit on offer: the worker's job takes the new
+   * target and route, then the record does. For a mismatch the deposit watch starts over in the
+   * token that arrived: the next reading covers the new ask, so the request moves on from there
+   * as any deposit does. A top-up that waits on the price is past its deposit, and the worker
+   * converts it on its next try. A price that has aged is taken again first and shown, so the
+   * buyer continues on the figure they see. False, with the reason on `mismatchError` when there
+   * is one, when it did not go.
    */
   async function acceptDepositMismatch(): Promise<boolean> {
-    const current = foregroundMismatch.value;
+    const current = foregroundOffer.value;
     if (current === null) return false;
     if (!priceIsFresh(current.key)) {
-      mismatchPrice.value = null;
-      void priceMismatch(current.record, current.key);
+      // The sheet says it is checking the rate; the timeline keeps its figure meanwhile.
+      if (current.mismatch !== undefined) mismatchPrice.value = null;
+      void priceMismatch(current);
       return false;
     }
     const price = mismatchPrice.value;
     if (!price?.value || !price.route) return false;
-    const { record, mismatch } = current;
+    const { record, asset, amount } = current;
     if (record.handoff === undefined) {
       mismatchError.value = "This top-up can't be changed from here.";
       return false;
@@ -2124,7 +2178,12 @@ export const useSessionStore = defineStore("session", () => {
     acceptingMismatch.value = true;
     mismatchError.value = null;
     try {
-      const next = continuedHandoff(record.handoff, price.route, price.value);
+      const continued = continuedHandoff(record.handoff, price.route, price.value);
+      // A job whose window ended while it waited on the price is re-armed on the hand-off's.
+      const next =
+        current.mismatch === undefined
+          ? withFreshDepositWindow(continued, record.route, Date.now())
+          : continued;
       // The worker's refusal comes back as a thrown error.
       const { getStorageWorkerManager } = await import("~~/lib/worker-rpc");
       await getStorageWorkerManager().call("amendFunding", {
@@ -2138,18 +2197,14 @@ export const useSessionStore = defineStore("session", () => {
         event: "deposit-accepted",
         terms: {
           amountHuman,
-          asset: mismatch.asset,
-          deposit: {
-            amount: mismatch.amount,
-            formatted: formatDirect(mismatch.amount, mismatch.asset),
-            assetSymbol: mismatch.asset,
-          },
+          asset,
+          deposit: { amount, formatted: formatDirect(amount, asset), assetSymbol: asset },
           conversion: price.route,
           handoff: next,
         },
       });
       setAmount(amountHuman);
-      requests.restartDepositWatch();
+      if (current.mismatch !== undefined) requests.restartDepositWatch();
       return true;
     } catch (e) {
       devLog("coinage", "could not continue with the deposit that arrived", e, "warn");
@@ -2157,6 +2212,32 @@ export const useSessionStore = defineStore("session", () => {
       return false;
     } finally {
       acceptingMismatch.value = false;
+    }
+  }
+
+  /** The worker is being asked to let the deposit go. */
+  const stoppingPriceWait = ref(false);
+
+  /**
+   * Stops the wait on the price of the request on screen, before the buyer takes the deposit back
+   * with the key: the worker's answer reaches the record, and a job that stopped pauses the
+   * top-up. False when the deposit is not the buyer's to move: the worker is converting it, and
+   * the record moves on by itself, or the worker could not be asked, with the reason on
+   * `mismatchError`.
+   */
+  async function stopPriceWait(): Promise<boolean> {
+    const record = requests.foregroundRecord;
+    if (record === null || acceptingMismatch.value || stoppingPriceWait.value) return false;
+    stoppingPriceWait.value = true;
+    mismatchError.value = null;
+    try {
+      return await requests.stopJob(record.ref);
+    } catch (e) {
+      devLog("coinage", "could not stop the wait on the price", e, "warn");
+      mismatchError.value = "Couldn't pause this top-up. Try again in a moment.";
+      return false;
+    } finally {
+      stoppingPriceWait.value = false;
     }
   }
 
@@ -2178,9 +2259,9 @@ export const useSessionStore = defineStore("session", () => {
     await requests.markDepositSkipped(foregroundRef);
   }
 
-  /** The buyer finished in the widget: the stamp hands the screen over to the journey now, not on
-   *  `transaction_seen`, which can precede a 3DS/OTP challenge that still needs the iframe.
-   *  Persisted before returning; a re-open reads it to keep the paid widget hidden. */
+  /** The buyer finished on the provider's page: the stamp hands the screen over to the journey
+   *  now, not on `transaction_seen`, which can precede a 3DS/OTP challenge still to be answered
+   *  there. Persisted before returning; a re-open reads it to keep the paid page hidden. */
   async function markMeldSubmitted(): Promise<void> {
     if (foregroundRef === null || requests.meldSubmitted) return;
     await requests.markMeldSubmitted(foregroundRef);
@@ -2201,7 +2282,7 @@ export const useSessionStore = defineStore("session", () => {
   }
 
   /**
-   * Demo Skip: play the whole fiat payment through, from the buyer leaving the widget to the
+   * Demo Skip: play the whole fiat payment through, from the buyer leaving the provider's page to the
    * provider settling, instead of dropping a deposit on the burner mid-journey.
    *
    * Skipping straight to the deposit left the timeline starting halfway: the payment steps never
@@ -2235,7 +2316,7 @@ export const useSessionStore = defineStore("session", () => {
         at: Date.now(),
         result: { status },
       });
-    // The buyer finishes in the widget: the journey takes over from the iframe.
+    // The buyer finishes on the provider's page: the journey takes over.
     void markMeldSubmitted();
     // The provider sees the transaction, then approves it.
     const play = () => {
@@ -2256,7 +2337,7 @@ export const useSessionStore = defineStore("session", () => {
 
   /** The provider's hosted pay page for the request on screen, or null. */
   const meldPayUrl = computed<string | null>(() => {
-    // Hidden once the buyer finished the widget.
+    // None once the buyer finished there.
     if (requests.meldSubmitted) return null;
     // And once the record is past the buyer: the provider approved, or money moved. Only with a
     // record to read, so a request still being re-opened is not taken for a lapsed one.
@@ -2276,6 +2357,9 @@ export const useSessionStore = defineStore("session", () => {
         : undefined;
     return fromRail ?? meldResumeWidgetUrl.value;
   });
+
+  /** The pay page of the request on screen, opened outside the app. */
+  const meldPayPage = useProviderPage(() => meldPayUrl.value);
 
   /** Starts the store's poll of the Meld payment's status for the request on screen. Idempotent;
    *  a no-op until the request has a ref, a client and a funding-request id. */
@@ -2336,8 +2420,7 @@ export const useSessionStore = defineStore("session", () => {
         if (verdict === "unconfirmed") {
           // A read that did not answer says nothing about the money: nothing was cancelled, and
           // the screen that asked stays put, so it has to say why the cancel didn't take.
-          cancelNotice.value =
-            "Couldn't confirm this top-up can still be cancelled, so nothing was cancelled. Please try again.";
+          cancelNotice.value = CANCEL_UNCONFIRMED;
           devLog(
             "coinage",
             "cancel declined: could not confirm the burner is empty",
@@ -2351,8 +2434,9 @@ export const useSessionStore = defineStore("session", () => {
       // payable page for this request, so its link could still be paid against a top-up the buyer
       // was told was over. If the adapter refuses because a payment is already on its way, respect
       // it and keep the request: telling the buyer it is cancelled while their money moves is the
-      // one thing not to say. A transport error fails open (a still-served page is the pre-existing
-      // behaviour), so a dead adapter never strands the cancel.
+      // one thing not to say. An adapter that could not ask the provider withdrew nothing, so
+      // nothing is cancelled here either. A transport error fails open (a still-served page is the
+      // pre-existing behaviour), so a dead adapter never strands the cancel.
       const meldRequestId = meldFundingRequestId;
       if (meldStatusClient !== null && meldRequestId !== null) {
         try {
@@ -2367,6 +2451,16 @@ export const useSessionStore = defineStore("session", () => {
             devLog(
               "meld",
               "cancel refused by the adapter: a payment is already in flight",
+              undefined,
+              "warn",
+            );
+            return false;
+          }
+          if (outcome.outcome === "unconfirmed") {
+            cancelNotice.value = CANCEL_UNCONFIRMED;
+            devLog(
+              "meld",
+              "cancel declined: the adapter could not ask the provider",
               undefined,
               "warn",
             );
@@ -2493,6 +2587,8 @@ export const useSessionStore = defineStore("session", () => {
     meldResumeWidgetUrl,
     meldPayUrlPending,
     meldPayUrl,
+    meldPayPageOpening: meldPayPage.opening,
+    meldPayPageFailure: meldPayPage.failure,
     loading,
     resuming,
     faucetState,
@@ -2522,12 +2618,16 @@ export const useSessionStore = defineStore("session", () => {
     simulateDeposit,
     depositMismatch,
     depositLanded,
+    heldDeposit,
     acceptingMismatch,
     mismatchError,
     acceptDepositMismatch,
+    stoppingPriceWait,
+    stopPriceWait,
     revealDepositSecret,
     simulateMeldPayment,
     pollMeldStatus,
+    openMeldPayPage: meldPayPage.open,
     markMeldSubmitted,
     approveClaim,
     retry,

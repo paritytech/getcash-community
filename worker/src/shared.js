@@ -59,6 +59,10 @@ export function brief(value) {
 
 export const errorText = (error) => brief(error?.message ?? error);
 
+/** Whether `value` is a slippage percent a hand-off may carry: a number above 0 and at most `max`,
+ *  the most the app itself uses for that kind of job. */
+export const isSlippagePct = (value, max) => Number.isFinite(value) && value > 0 && value <= max;
+
 /** Parses a bigint stored as a string, with a fallback for bad input. */
 export const asBig = (value, fallback = 0n) => {
   try {

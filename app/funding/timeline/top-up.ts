@@ -13,6 +13,7 @@ import {
   polkadotText,
   workerTickAt,
 } from "./polkadot";
+import { priceWaitStage, type PriceWaitStage } from "./price";
 import { recoveryPrompt, type RecoveryPrompt } from "./recovery";
 import {
   delay,
@@ -33,6 +34,8 @@ export interface TopUpTimeline {
   readonly failure?: TimelineFailure;
   /** Present while the Cash is in People's trap: what the journey offers to get it back. */
   readonly recovery?: RecoveryPrompt;
+  /** Present from when the timeline says the price moved, while the conversion waits on it. */
+  readonly priceWait?: Exclude<PriceWaitStage, "quiet">;
   /** The provider sent the funds, they are not seen yet, and the reads are fresh. */
   readonly awaitingSentFunds?: boolean;
 }
@@ -99,6 +102,8 @@ export function topUpTimeline(
   route: TimelineRoute,
   { now, watchingSince, locale, previous, sentUnseenMs = 0 }: TopUpTimelineOptions,
 ): TopUpTimeline | undefined {
+  const priceWait = priceWaitStage(record, now);
+  const priceMoved = priceWait === "trying" || priceWait === "choosing";
   const view = timelineView(TOP_UP_TIMELINE, {
     reached: { ...providerMilestones(record, route, now), ...polkadotMilestones(record) },
     phase: (index) =>
@@ -107,6 +112,7 @@ export function topUpTimeline(
         : polkadotPhase(record, polkadotPhaseOf(index), {
             seenExpectedMs: route.seenExpectedMs,
             sentUnseenMs,
+            priceMoved,
             now,
           }),
     failedAt: failedAt(record),
@@ -135,12 +141,13 @@ export function topUpTimeline(
   const state = { delayed: view.state === "delayed", now, locale };
   const text = providerPhase
     ? route.text(record, view.phase, state)
-    : polkadotText(record, polkadotPhaseOf(view.phase), state);
+    : polkadotText(record, polkadotPhaseOf(view.phase), { ...state, priceMoved });
   const reconnecting = now - Math.max(lastReadAt, watchingSince) > RECONNECT_AFTER_MS;
   return {
     view,
     message: text.message,
     detail: reconnecting ? "Trying to reconnect" : text.detail,
+    ...(priceMoved ? { priceWait } : {}),
     ...(view.phase === 2 && !reconnecting && depositOnBurner(record) === undefined
       ? { awaitingSentFunds: true }
       : {}),

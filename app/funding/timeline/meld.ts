@@ -34,7 +34,7 @@ const STATUSES = ["receiving", "sending", "complete"] as const;
 const reachedAt = (record: TopUpRecord, status: (typeof STATUSES)[number]): number | undefined =>
   observedFrom(record, STATUSES, status);
 
-/** The user finished the widget or tapped "I've sent funds", or Meld reported a transaction. */
+/** The user finished on the provider's page or tapped "I've sent funds", or Meld reported a transaction. */
 function startedAt(record: TopUpRecord): number | undefined {
   const times = [record.meldSubmittedAt, reachedAt(record, "receiving")].filter(
     (at) => at !== undefined,

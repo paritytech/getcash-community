@@ -10,6 +10,7 @@ import { MAX_PSM_REFUSALS, withFeeMargin, type ConversionRoute } from "@getsome/
 import { bestBlockWatch } from "@getsome/testing";
 import {
   ASSET_HUB_FEE_BUFFER_CASH,
+  CommitmentUnfundableError,
   estimateDirectFeesCash,
   readKeyOnPeople,
   SWAP_HEADROOM_PCT,
@@ -58,6 +59,7 @@ const KEY = { address: "5Key", publicKeyHex: `0x${"07".repeat(32)}`, signer: {} 
 const DESTINATION = new Uint8Array(32).fill(0xaa);
 const DESTINATION_HEX = `0x${"aa".repeat(32)}`;
 const DESTINATION_SS58 = AccountId(42).dec(DESTINATION);
+const KEY_SS58 = AccountId(42).dec(KEY.publicKeyHex);
 /** What the destination holds before any withdrawal reaches it. */
 const DESTINATION_PAS = 3n * ED;
 const PSM_FEE_RATE = 5_000;
@@ -641,6 +643,7 @@ function scriptedWorld(
   const readKeyOnAssetHub = async () => ({
     cash: state.keyCashAh,
     usdt: state.keyUsdtAh,
+    native: 0n,
     nonce: state.keyNonceAh,
   });
 
@@ -791,6 +794,7 @@ describe("withdrawTickOnce", () => {
     expect(preserveOrigin).toBe(false);
     expect(program.map((i) => i.type)).toEqual([
       "SetHints",
+      "SetAppendix",
       "RefundSurplus",
       "ExchangeAsset",
       "DepositAsset",
@@ -907,20 +911,20 @@ describe("withdrawTickOnce", () => {
     expect(run.steps).toEqual(["redeem", "done"]);
   });
 
-  it("waits, counting nothing, when the dry run finds the room gone meanwhile", async () => {
+  it("waits, counting nothing, when the dry run finds the room gone meanwhile, the wait keeping its start", async () => {
     const world = scriptedWorld({ refuseRedeem: "InsufficientReserve" });
     const state = freshWithdrawTickState();
     await drive(world, 2, state, PSM_SALE);
     world.state.psmDebt = sizedExit(world).net;
-    const run = await drive(world, 1, state, PSM_SALE);
-    expect(run.outcomes[0]).toMatchObject({ step: "redeem", submitted: false, waiting: true });
+    const run = await drive(world, 2, state, PSM_SALE);
+    expect(run.outcomes[1]).toMatchObject({ step: "redeem", submitted: false, waiting: true });
     expect(state).toMatchObject({
       waitingSince: 2_000,
       psmRefusals: 0,
       redeemSubmitted: false,
       destinationBefore: null,
     });
-    expect(world.state.exitDryRuns).toBe(1);
+    expect(world.state.exitDryRuns).toBe(2);
     expect(world.state.submits.map((s) => s.call)).toEqual(["swap", "execute"]);
   });
 
@@ -983,7 +987,7 @@ describe("withdrawTickOnce", () => {
     expect(world.state.submits.map((s) => s.call)).toEqual(["swap", "execute"]);
   });
 
-  it("sells the CASH on the pool from the key once the user chose it, the stable paid to the destination", async () => {
+  it("sells the CASH on the pool from the key once the user chose it, the stable sent on to the destination in the same batch", async () => {
     const world = scriptedWorld();
     const state = freshWithdrawTickState();
     await drive(world, 2, state, PSM_SALE);
@@ -993,16 +997,33 @@ describe("withdrawTickOnce", () => {
     const minOut = (quote * 95n) / 100n;
     const run = await drive(world, 2, state, PSM_SALE);
     expect(run.steps).toEqual(["redeem", "done"]);
-    const swap = world.state.submits[2]!;
-    expect(swap.call).toBe("swap_exact_tokens_for_tokens");
-    expect(swap.args).toEqual({
-      path: [TOKENS.CASH.location, TOKENS.PAS.location, TOKENS.USDT.location],
-      amount_in: cashIn,
-      amount_out_min: minOut,
-      send_to: DESTINATION_SS58,
-      keep_alive: false,
+    const batch = world.state.submits[2]!;
+    expect(batch.call).toBe("batch_all");
+    expect(batch.args).toEqual({
+      calls: [
+        {
+          type: "AssetConversion",
+          value: {
+            type: "swap_exact_tokens_for_tokens",
+            value: {
+              path: [TOKENS.CASH.location, TOKENS.PAS.location, TOKENS.USDT.location],
+              amount_in: cashIn,
+              amount_out_min: minOut,
+              send_to: KEY_SS58,
+              keep_alive: false,
+            },
+          },
+        },
+        {
+          type: "Assets",
+          value: {
+            type: "transfer_all",
+            value: { id: 1984, dest: { type: "Id", value: DESTINATION_SS58 }, keep_alive: false },
+          },
+        },
+      ],
     });
-    expect(swap.options).toEqual(exitOptions(AH_ANCHOR, 0));
+    expect(batch.options).toEqual(exitOptions(AH_ANCHOR, 0));
     // Held to the quote less the headroom; the destination gained the quote itself, and that is
     // what it received, not the floor.
     expect(state).toMatchObject({
@@ -1078,11 +1099,7 @@ describe("withdrawTickOnce", () => {
     world.state.finalizedAh = AH_ANCHOR + 2;
     await drive(world, 1, state, PSM_SALE);
     expect(state).toMatchObject({ arrived: true, redeemBlock: null });
-    expect(world.state.submits.map((s) => s.call)).toEqual([
-      "swap",
-      "execute",
-      "swap_exact_tokens_for_tokens",
-    ]);
+    expect(world.state.submits.map((s) => s.call)).toEqual(["swap", "execute", "batch_all"]);
   });
 
   it("sends nothing while an exit whose answer was lost may still land: the key at its nonce, finality within its mortality", async () => {
@@ -1248,6 +1265,7 @@ describe("withdrawTickOnce", () => {
     const { cashSold, pasTravelling, program } = sentXcm(world);
     expect(program.map((i) => i.type)).toEqual([
       "SetHints",
+      "SetAppendix",
       "RefundSurplus",
       "ExchangeAsset",
       "DepositAsset",
@@ -1256,6 +1274,78 @@ describe("withdrawTickOnce", () => {
     // plus what the PAS sold for; nothing lands as PAS.
     expect(run.state.expectedLanding).toBe(cashSold - AH_FEE_CASH + pasTravelling / AH_RATE);
     expect(world.state.keyCash).toBe(0n);
+  });
+
+  it("makes no fee swap whose cap would leave too little CASH to land the withdrawal's minimum, on any tier", async () => {
+    const cap = (cashInFor(ED + RESERVE, RESERVES) * BigInt(100 + SWAP_HEADROOM_PCT)) / 100n;
+    const left = KEY_CASH - cap;
+    // What that CASH lands: the program's floor of 5% under the quote on the pool tiers, the most
+    // it redeems for on the PSM tier, and on the dotUSD tier itself less the 1% earmark.
+    const tiers: [ConversionRoute, bigint][] = [
+      [{ tier: "pool" }, (left * AH_RATE * 95n) / 100n],
+      [{ tier: "pool", external: "USDC" }, (((left * AH_RATE) / STABLE_PLANCK) * 95n) / 100n],
+      [PSM_SALE, psmRedeemOut(left, PSM_FEE_RATE)],
+      [{ tier: "dotusd" }, left - left / 100n],
+    ];
+    for (const [sale, landing] of tiers) {
+      const world = scriptedWorld();
+      const refused = await drive(world, 1, freshWithdrawTickState(), sale, DESTINATION_HEX, {
+        minLanding: async () => landing + 1n,
+      }).catch((error: unknown) => error);
+      expect(refused, sale.tier).toBeInstanceOf(CommitmentUnfundableError);
+      expect(refused, sale.tier).toMatchObject({ floor: landing, needed: landing + 1n });
+      expect(world.state.submits, sale.tier).toEqual([]);
+    }
+  });
+
+  it("swaps and sends under a minimum the CASH still lands once the swap and its fee are paid", async () => {
+    const world = scriptedWorld();
+    const sold = KEY_CASH - SWAP_FEE_CASH - cashInFor(ED + RESERVE, RESERVES);
+    const run = await drive(world, 3, freshWithdrawTickState(), { tier: "pool" }, DESTINATION_HEX, {
+      minLanding: async () => (sold * AH_RATE * 95n) / 100n,
+    });
+    expect(run.steps).toEqual(["swap", "convert", "done"]);
+    expect(sentXcm(world).cashSold).toBe(sold);
+  });
+
+  it("ends a withdrawal whose sale missed its floor once Asset Hub's finalized head shows what the program left on the key, and for nothing less", async () => {
+    // What a miss leaves at the least: the CASH that travelled past the earmark when the first
+    // hop missed, the native that hop was held to when a stable's second did.
+    const misses: [
+      ConversionRoute,
+      "cash" | "native",
+      (xcm: ReturnType<typeof sentXcm>) => bigint,
+    ][] = [
+      [{ tier: "pool" }, "cash", (xcm) => xcm.cashSold - xcm.earmark],
+      [
+        { tier: "pool", external: "USDC" },
+        "native",
+        (xcm) => (xcm.cashSold * AH_RATE * 95n) / 100n,
+      ],
+    ];
+    for (const [sale, asset, leftOf] of misses) {
+      const world = scriptedWorld({ arrivalAfterReads: Number.POSITIVE_INFINITY });
+      const state = freshWithdrawTickState();
+      await drive(world, 2, state, sale);
+      const left = leftOf(sentXcm(world));
+      // One unit short of it at the best head: not the program's.
+      const onKey = { best: left - 1n, finalized: 0n };
+      const tick = () =>
+        drive(world, 1, state, sale, DESTINATION_HEX, {
+          readKeyOnAssetHub: async (_hex, at) => ({
+            ...(await world.readKeyOnAssetHub()),
+            [asset]: onKey[at],
+          }),
+        });
+      expect((await tick()).steps, asset).toEqual(["await-arrival"]);
+      // All of it, in a block the chain may yet replace.
+      onKey.best = left;
+      expect((await tick()).steps, asset).toEqual(["await-arrival"]);
+      onKey.finalized = left;
+      const ended = await tick().catch((error: unknown) => error);
+      expect(ended, asset).toBeInstanceOf(CommitmentUnfundableError);
+      expect(ended, asset).toMatchObject({ floor: 0n, needed: state.arrivalFloor });
+    }
   });
 
   it("prices the fees a direct withdrawal takes before the sale from People's pool, for the summary", async () => {

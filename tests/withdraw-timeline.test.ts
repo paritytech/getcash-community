@@ -305,9 +305,25 @@ describe("withdrawal timeline", () => {
     timelineOf(arriving, at(4));
     const atRedeem = timelineOf(redeeming, at(5)).view!.lines[1]!;
     expect(timelineOf(redeeming, at(5) + 15_000).view!.lines[1]!).toBeGreaterThan(atRedeem);
+  });
 
-    // The pool tier has no redeem: the arrival is the whole phase.
-    expect(withdrawalPhase(record({ status: arriving.status }), 1).parts).toHaveLength(1);
+  it("times a direct withdrawal's transfer to its destination after the arrival, as the redeem is", () => {
+    const arriving = record({ status: { kind: "converting", at: at(3), step: "await-arrival" } });
+    const arrival = withdrawalPhase(arriving, 1);
+    expect(arrival.parts.map((part) => part.completed)).toEqual([undefined, undefined]);
+    expect(arrival.parts[0]!.startedAt).toBe(at(3));
+
+    const delivering = record({ status: { kind: "converting", at: at(5), step: "deliver" } });
+    const deliver = withdrawalPhase(delivering, 1);
+    expect(deliver.parts.map((part) => part.completed)).toEqual([{}, undefined]);
+    expect(deliver.parts[1]!.startedAt).toBe(at(5));
+    expect(withdrawalTimeline(delivering, { now: at(5) }).view?.lines[1]).toBeCloseTo(
+      (LINE_LIMIT * 3) / 4,
+      10,
+    );
+
+    // A sale pays its provider in the next phase: off the PSM tier its arrival is the whole one.
+    expect(withdrawalPhase(sale({ status: arriving.status }), 1).parts).toHaveLength(1);
   });
 
   it("fails a held PSM withdrawal past the arrival and offers a retry", () => {

@@ -2,13 +2,14 @@
 // The bank route's two steps, in one screen because they share one quote and one request.
 //
 // `summary` prices the transfer and asks the buyer to commit to it; `details` opens the provider's
-// page, where the account to pay lives. The request is opened by Continue, not on arrival: a
-// transfer nobody committed to would leave a payable page behind, and the key that opened it dies
-// with it.
+// page, where the account to pay lives, outside the app, and waits under it. The request is opened
+// by Continue, not on arrival: a transfer nobody committed to would leave a payable page behind,
+// and the key that opened it dies with it.
 //
 // Nothing here can see whether the transfer was actually made — the provider only learns of it
-// when the money lands — so the screen stays on the details until the provider reports the payment
-// moving, and the status poll hands the top-up to the journey. Back leaves it running in the list.
+// when the money lands — so the screen stays on the details step until the provider reports the
+// payment moving, and the status poll hands the top-up to the journey. Back leaves it running in
+// the list.
 //
 // A price that could not be had takes the summary step whole, in the two steps every quote
 // screen shows: a retry, then a change of country or of rail.
@@ -20,6 +21,7 @@ import { useSessionStore } from "../../../stores/session";
 import { fmtFiat, isMoneyAmount } from "../../../utils/money";
 import { fiatAmountRejected, fiatOutOfRange } from "../../../funding/out-of-range";
 import { sessionFailed } from "../../../funding/session-failure";
+import type { QuoteView } from "../../../funding/quote-rows";
 import type { FundingRoute } from "../../../funding/selection";
 import CashAmount from "../../ui/CashAmount.vue";
 import PillButton from "../../ui/PillButton.vue";
@@ -29,7 +31,8 @@ import ScreenFrame from "../../ui/ScreenFrame.vue";
 import SkeletonBlock from "../../ui/SkeletonBlock.vue";
 import AmountOutOfRange from "../AmountOutOfRange.vue";
 import MethodUnavailable from "../MethodUnavailable.vue";
-import MeldPaySheet from "./MeldPaySheet.vue";
+import MeldContinueLabel from "./MeldContinueLabel.vue";
+import MeldPayPage from "./MeldPayPage.vue";
 import { devLog } from "~~/lib/log";
 import CashLogo from "../../ui/CashLogo.vue";
 
@@ -38,7 +41,10 @@ const props = defineProps<{
   country: string;
   /** Which step is showing. The route owns it, so Back can step between them. */
   step: "summary" | "details";
-  /** Offer a cancel under the confirmation. Set when the transfer was re-opened from the list:
+  /** The transfer's terms, for the details step. */
+  quote: QuoteView | null;
+  cashAmount: string;
+  /** Offer a cancel on the details step. Set when the transfer was re-opened from the list:
    *  there the details are all the buyer came back for, and leaving is the other way out. */
   cancellable?: boolean;
 }>();
@@ -102,29 +108,33 @@ const lapsed = computed(
     !requests.meldSubmitted,
 );
 
-/** Opens the request behind the details step. A resumed request already has one. */
-async function openRequest() {
-  if (starting.value || requestOpen.value || !session.quoted || blocked.value) return;
-  starting.value = true;
-  startError.value = null;
-  try {
-    await session.start();
-  } catch (e) {
-    devLog("meld", "could not open the transfer", e, "warn");
-    startError.value = sessionFailed(e, {
-      side: "buy",
-      method: "bank",
-      country: countryLabel.value,
-      provider: session.quoted?.provider,
-    });
-  } finally {
-    starting.value = false;
+/** Opens the provider's page, behind the request it belongs to when none is open yet. */
+async function openTransfer() {
+  if (starting.value || !session.quoted || blocked.value) return;
+  if (!requestOpen.value) {
+    starting.value = true;
+    startError.value = null;
+    try {
+      await session.start();
+    } catch (e) {
+      devLog("meld", "could not open the transfer", e, "warn");
+      startError.value = sessionFailed(e, {
+        side: "buy",
+        method: "bank",
+        country: countryLabel.value,
+        provider: session.quoted?.provider,
+      });
+      return;
+    } finally {
+      starting.value = false;
+    }
   }
+  void session.openMeldPayPage();
 }
-/** Commit: the details step opens while its request is being made, and shows its own progress. */
+/** Commit: the details step shows while its request is being made. */
 function onContinue() {
   emit("continue");
-  void openRequest();
+  void openTransfer();
 }
 
 function requote() {
@@ -233,64 +243,39 @@ function useAmount(cash: string) {
 
       <template #actions>
         <SkeletonBlock v-if="pricing" class="h-12 w-full" />
-        <PillButton v-else class="w-full" @click="onContinue">Continue</PillButton>
+        <PillButton v-else class="w-full" @click="onContinue"><MeldContinueLabel /></PillButton>
         <PoweredBy provider="Meld" />
       </template>
     </ScreenFrame>
 
-    <ScreenFrame v-else>
-      <!-- The provider's page, and nothing of ours over it: the account to pay is on it. -->
-      <div
-        class="flex min-h-0 flex-1 flex-col overflow-clip rounded-container bg-surface-container"
-      >
-        <!-- Past the provider's page: say so, rather than embedding an empty frame. -->
-        <div
-          v-if="lapsed"
-          class="flex min-h-0 flex-1 flex-col items-center justify-center gap-2 px-6 text-center"
-        >
-          <CircleAlert class="size-8 text-fg-secondary" aria-hidden="true" />
-          <p class="text-label-l font-semibold text-fg-primary">Transfer details expired</p>
-          <p class="max-w-[260px] text-body-m text-fg-secondary">
-            This transfer can no longer be paid. If you have already sent it, it will still arrive.
-            Otherwise start a new top-up.
-          </p>
-        </div>
-        <MeldPaySheet v-else-if="requestOpen && !startError" :pay-url="session.meldPayUrl" />
-        <div
-          v-else-if="!startError"
-          class="flex-1 animate-pulse bg-action-disabled"
-          aria-hidden="true"
-        />
-      </div>
-
-      <p v-if="startError" class="mt-4 shrink-0 text-body-m text-fg-error">{{ startError }}</p>
-      <p
-        v-else-if="session.cancelNotice"
-        class="mt-4 shrink-0 text-center text-body-m text-fg-secondary"
-        role="status"
-      >
-        {{ session.cancelNotice }}
-      </p>
-
+    <ScreenFrame v-else-if="startError">
+      <p class="text-body-m text-fg-error">{{ startError }}</p>
       <template #actions>
-        <div class="flex flex-col gap-3 pt-6">
-          <PillButton v-if="startError" class="w-full" @click="openRequest">Try again</PillButton>
-          <!-- Nothing left to confirm on a lapsed transfer, and nothing to cancel either: a
-             transfer already sent still arrives, so this only leaves the screen. -->
-          <PillButton v-else-if="lapsed" class="w-full" @click="emit('leave')">
-            Back to top-ups
-          </PillButton>
-          <!-- A resumed transfer's way out: nothing can have been taken while this screen is up. -->
-          <PillButton
-            v-if="cancellable && !lapsed && !startError"
-            variant="danger"
-            class="w-full"
-            @click="emit('cancel')"
-          >
-            Cancel
-          </PillButton>
-        </div>
+        <PillButton class="w-full" @click="openTransfer">Try again</PillButton>
       </template>
     </ScreenFrame>
+    <!-- Nothing left to open on a lapsed transfer, and nothing to cancel either: one already sent
+         still arrives, so this only leaves the screen. -->
+    <ScreenFrame v-else-if="lapsed">
+      <div class="flex min-h-0 flex-1 flex-col items-center justify-center gap-2 text-center">
+        <CircleAlert class="size-8 text-fg-secondary" aria-hidden="true" />
+        <p class="text-label-l font-semibold text-fg-primary">Transfer details expired</p>
+        <p class="max-w-[260px] text-body-m text-fg-secondary">
+          This transfer can no longer be paid. If you have already sent it, it will still arrive.
+          Otherwise start a new top-up.
+        </p>
+      </div>
+      <template #actions>
+        <PillButton class="w-full" @click="emit('leave')">Back to top-ups</PillButton>
+      </template>
+    </ScreenFrame>
+    <MeldPayPage
+      v-else
+      method="bank"
+      :quote="quote"
+      :cash-amount="cashAmount"
+      :cancellable="cancellable === true"
+      @cancel="emit('cancel')"
+    />
   </div>
 </template>

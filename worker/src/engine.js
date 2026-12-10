@@ -6,7 +6,9 @@ import {
   DEFAULT_SLIPPAGE_PCT,
   DEFAULT_TICK_TIMEOUT_MS,
   DEFAULT_REMOTE_FEE_BUFFER,
+  DIRECT_SLIPPAGE_PCT,
   FundingHeldError,
+  FundingPriceError,
   FundingShortfallError,
   FundingTrappedError,
   PASEO_ASSET_HUB_PARA_ID,
@@ -26,6 +28,7 @@ import {
   tickRecovery,
 } from "@getsome/funding";
 import { CASH_SETTLEMENT, createPeopleChainPort } from "@getsome/people";
+import { DEFAULT_WITHDRAW_SLIPPAGE_PCT } from "@getsome/withdraw";
 import { PaymentTopUpErr, PaymentTopUpStatusErr } from "@novasamatech/host-api";
 import { paseo_next_v2, paseo_people_next } from "@polkadot-api/descriptors";
 import { readParams } from "./params.js";
@@ -38,6 +41,7 @@ import {
   createJobStore,
   errorText,
   fromHex,
+  isSlippagePct,
   keypairFor,
   toHex,
 } from "./shared.js";
@@ -69,6 +73,9 @@ const DEPOSIT_WINDOW_MS = 86_400_000;
  *  an outage. The page warns an hour after it left, and asks for a direct deposit again after ten
  *  minutes. */
 const DEPOSIT_RETURN_WINDOW_MS = 86_400_000;
+/** The most slippage a hand-off may name: the larger of what the page sizes a card or bank
+ *  payment and a direct deposit with, since a hand-off does not say which of them it is. */
+const MAX_SLIPPAGE_PCT = Math.max(DEFAULT_SLIPPAGE_PCT, DIRECT_SLIPPAGE_PCT);
 
 const store = createJobStore(FUNDING_KEY, "funding");
 const loadJobs = () => store.load();
@@ -92,6 +99,9 @@ const saveJobs = () => store.save();
  *                                            // its claims under ids that key never used
  *   wayHome?: true,                          // that key's way home: a trap fails the job
  *                                            // rather than start a recovery no one funds
+ *   exactClaim?: true,                       // a direct deposit's top-up: CASH that lands less
+ *                                            // than EXACT_CLAIM_MARGIN over settleAmount is
+ *                                            // claimed as settleAmount (see claimSize)
  *   phase: "starting" | FundingStep | "recovering" | "failed",
  *                                            // await-native: the route's deposit asset
  *                                            // recovering: the CASH is in People's trap and
@@ -170,6 +180,11 @@ const saveJobs = () => store.save();
  *                                            // first seen in; finalizedAtSeen: the finalized
  *                                            // block number then; finalized and best: at the
  *                                            // last tick
+ *   priceWaitSince?: number,                 // when the worker first found a pool deposit short
+ *                                            // of the price; kept through a re-arm, dropped once
+ *                                            // the account reads empty, a conversion goes out or
+ *                                            // one fails for another reason; never set on a way
+ *                                            // home
  *   conversion?: { preparedAt, converted?: { txHash, block, at, workedMs } },
  *                                            // preparedAt: the first submit past its dry run
  *                                            // converted: the latest submit in a best block that
@@ -215,9 +230,16 @@ function newRecord(input, nowMs) {
   // The route is the surface's decision, taken once at quote time; a hand-off whose psm route
   // lacks its fee is refused here rather than guessed at.
   const route = recordedRoute(input);
-  const quoteFloorPct = input.quoteFloorPct === undefined ? undefined : Number(input.quoteFloorPct);
-  if (quoteFloorPct !== undefined && !(quoteFloorPct >= 0 && quoteFloorPct < 100)) {
-    throw new Error("startFunding: quoteFloorPct must be a percentage below 100");
+  const slippagePct = input.slippagePct === undefined ? DEFAULT_SLIPPAGE_PCT : input.slippagePct;
+  if (!isSlippagePct(slippagePct, MAX_SLIPPAGE_PCT)) {
+    throw new Error(`startFunding: slippagePct must be above 0 and at most ${MAX_SLIPPAGE_PCT}`);
+  }
+  // Only a withdrawal's key sent home names this floor, and it is that withdrawal's slippage.
+  const { quoteFloorPct } = input;
+  if (quoteFloorPct !== undefined && !isSlippagePct(quoteFloorPct, DEFAULT_WITHDRAW_SLIPPAGE_PCT)) {
+    throw new Error(
+      `startFunding: quoteFloorPct must be above 0 and at most ${DEFAULT_WITHDRAW_SLIPPAGE_PCT}`,
+    );
   }
   const claimIdOffset = input.claimIdOffset === undefined ? 0 : Number(input.claimIdOffset);
   if (
@@ -238,7 +260,7 @@ function newRecord(input, nowMs) {
     settleAmount: settleAmount.toString(),
     remoteFeeBuffer: asBig(input.remoteFeeBuffer, DEFAULT_REMOTE_FEE_BUFFER).toString(),
     keepNativeForFees: asBig(input.keepNativeForFees, DEFAULT_KEEP_NATIVE_FOR_FEES).toString(),
-    slippagePct: Number(input.slippagePct) > 0 ? Number(input.slippagePct) : DEFAULT_SLIPPAGE_PCT,
+    slippagePct,
     // The PSM tier's gate waits for the deposit the quote asked for. Absent on a pool job and on
     // anything quoted before it was recorded.
     ...(typeof input.quotedDeposit === "string" ? { quotedDeposit: input.quotedDeposit } : {}),
@@ -252,6 +274,8 @@ function newRecord(input, nowMs) {
     // A sale's key on its way home: no buyer stands behind it to pay a claim's fee, so a trap
     // fails the job for the sale to report instead of starting a recovery.
     ...(input.wayHome === true ? { wayHome: true } : {}),
+    // A direct deposit's top-up: its claim is held to the target (see claimSize).
+    ...(input.exactClaim === true ? { exactClaim: true } : {}),
     phase: "starting",
     done: false,
     createdAt: nowMs,
@@ -295,10 +319,7 @@ export async function startFunding(params) {
     if (existing.phase === "failed" && existing.wayHome && existing.failure === "trapped") {
       return { error: "invalid", reason: "the way home's CASH is in People's trap" };
     }
-    if (existing.phase === "failed") {
-      rearm(existing, Date.now());
-      existing.depositExpiresAt = depositExpiryOf(input) ?? existing.depositExpiresAt;
-    }
+    if (existing.phase === "failed") rearm(existing, input, Date.now());
     await saveJobs();
     return describeFunding(existing);
   }
@@ -342,12 +363,12 @@ const depositExpiryOf = (input) => {
 
 /**
  * Re-arms a failed job on a re-sent hand-off. The run clock, the deposit window and the claim's
- * tracking window restart. Submit latches survive except after a shortfall; the rejection count
- * starts over; a held job gets a fresh refusal counter, for a ceiling raised since; a claim that
- * was still registering is retried at once, and a claim the host settled short gets a fresh
- * attempt.
+ * tracking window restart, the deposit window under the hand-off's deadline when it gives one.
+ * Submit latches survive except after a shortfall; the rejection count starts over; a held job
+ * gets a fresh refusal counter, for a ceiling raised since; a claim that was still registering is
+ * retried at once, and a claim the host settled short gets a fresh attempt.
  */
-function rearm(record, nowMs) {
+function rearm(record, input, nowMs) {
   record.phase = record.done ? "done" : record.trap ? "recovering" : "starting";
   // Older records carry the failure kind in the reason only.
   const failure =
@@ -355,6 +376,7 @@ function rearm(record, nowMs) {
   delete record.failure;
   delete record.lastError;
   record.armedAt = nowMs;
+  record.depositExpiresAt = depositExpiryOf(input) ?? record.depositExpiresAt;
   // The clock restarts; a finished funding leg keeps its deposit timestamp.
   if (!record.done) record.state.fundsSeenAt = null;
   record.state.workedMs = 0;
@@ -414,15 +436,16 @@ const trapOf = (error, nowMs) => ({
 });
 
 /**
- * Marks a job still waiting for its deposit as cancelled. The record is kept, and a re-sent
- * hand-off re-arms it. A job that has seen funds is left running.
+ * Marks a job as cancelled while it waits for its deposit, or holds one on the price with nothing
+ * submitted. The record is kept, and a re-sent hand-off re-arms it. Any other job that has seen
+ * funds is left running.
  */
 export async function cancelFunding(params) {
   const input = readParams(params);
   const all = await loadJobs();
   const record = all[String(input.sessionId ?? "")];
   if (!record) return { sessionId: String(input.sessionId ?? ""), known: false };
-  if (waitingForDeposit(record) && record.phase !== "failed") {
+  if (record.phase !== "failed" && (waitingForDeposit(record) || heldOnPrice(record))) {
     fail(record, "cancelled", "cancelled by the surface");
     await saveJobs();
   }
@@ -430,11 +453,13 @@ export async function cancelFunding(params) {
 }
 
 /**
- * New terms for a job still waiting for its deposit, from a re-sent hand-off: the settle amount,
- * the route and the figures the gate reads. A direct deposit that arrived short or in another
- * token is continued this way. Refused once the worker has seen funds or submitted anything, for
- * another burner, and for a job that has ended; the burner, the label and the run's own state
- * stay as they were.
+ * New terms for a job from a re-sent hand-off: the settle amount, the route and the figures the
+ * gate reads. Taken while the job waits for its deposit and while it holds one the pool's price
+ * does not cover; a job the deposit window ended on that price is re-armed with them. A direct
+ * deposit that arrived short, in another token or under a price that moved is continued this way.
+ * Refused once the worker has submitted anything or seen funds it is not holding on the price,
+ * for another burner, and for a job that ended any other way; the burner, the label and, short of
+ * that re-arm, the run's own state stay as they were.
  */
 export async function amendFunding(params) {
   const input = readParams(params);
@@ -443,13 +468,9 @@ export async function amendFunding(params) {
   if (!record) return { error: "invalid", reason: "no such job to amend" };
   const mismatch = await burnerMismatch(record, String(input.burnerAddress ?? ""));
   if (mismatch) return { error: "invalid", reason: mismatch };
-  const waiting =
-    !record.done &&
-    record.phase !== "failed" &&
-    record.state.fundsSeenAt === null &&
-    !record.state.xcmSubmitted &&
-    record.submitting === undefined;
-  if (!waiting) return { error: "invalid", reason: "the job is no longer waiting for its deposit" };
+  if (!takesNewTerms(record)) {
+    return { error: "invalid", reason: "the job is no longer waiting for its deposit" };
+  }
   let terms;
   try {
     // The same checks a new hand-off gets, route included.
@@ -457,6 +478,7 @@ export async function amendFunding(params) {
   } catch (error) {
     return { error: "invalid", reason: errorText(error) };
   }
+  if (record.phase === "failed") rearm(record, input, Date.now());
   for (const field of ["tier", "external", "feeRate", "quotedDeposit"]) delete record[field];
   Object.assign(record, {
     settleAmount: terms.settleAmount,
@@ -469,6 +491,22 @@ export async function amendFunding(params) {
   await saveJobs();
   return describeFunding(record);
 }
+
+/** True while new terms can replace the job's own: nothing was submitted, and the job waits for
+ *  its deposit or holds one on the price, whether or not the deposit window ended that wait. */
+function takesNewTerms(record) {
+  if (record.phase === "failed") return record.failure === "expired" && heldOnPrice(record);
+  return heldOnPrice(record) || (nothingSubmitted(record) && record.state.fundsSeenAt === null);
+}
+
+/** The funding leg is not over and no submit of its own is out. */
+const nothingSubmitted = (record) =>
+  !record.done && !record.state.xcmSubmitted && record.submitting === undefined;
+
+/** The job holds its deposit on the price with nothing submitted. Past the first sight of funds a
+ *  submit can still be owed its answer. */
+const heldOnPrice = (record) =>
+  nothingSubmitted(record) && waitingOnPrice(record) && !conversionPending(record);
 
 /** True while the funding leg waits for a deposit the pipeline has not yet taken. */
 const waitingForDeposit = (record) => !record.done && record.state.fundsSeenAt === null;
@@ -485,15 +523,14 @@ const conversionPending = (record) => record.state.nonceAtSubmit !== null;
 const staleRegistering = (record) =>
   record.claim?.phase === "registering" && record.state.attempts > record.claim.sizedAt;
 
-/** The burner's CASH on People at the best block, floored to the claim unit: the run is done once
- *  the best block shows the arrival. */
-async function claimableOn(peoplePort, burner, what) {
-  const held = await bounded(
+/** The burner's CASH on People at the best block: the run is done once the best block shows the
+ *  arrival. */
+async function cashHeldOn(peoplePort, burner, what) {
+  return bounded(
     peoplePort.settlementBalance(burner.address, CASH_SETTLEMENT, { at: "best" }),
     DEFAULT_TICK_TIMEOUT_MS,
     what,
   );
-  return (held / CLAIM_UNIT) * CLAIM_UNIT;
 }
 
 /**
@@ -501,6 +538,9 @@ async function claimableOn(peoplePort, burner, what) {
  * registered amount is exactly what the host can mint.
  */
 export const CLAIM_UNIT = 10_000n;
+/** A job marked `exactClaim` whose CASH lands less than this over its target is credited the
+ *  target, and the rest stays on the burner. */
+const EXACT_CLAIM_MARGIN = 2n * CLAIM_UNIT;
 /** Timeout for one host top-up call. */
 const CLAIM_TIMEOUT_MS = 45_000;
 /** Minimum wait before a failed registration is retried. */
@@ -550,10 +590,34 @@ async function claimFor(record) {
   }
 }
 
-/** Sizes the burner on People and registers the attempt for what it holds, or settles. */
+/**
+ * What an attempt claims of `held`, the burner's CASH on People: every whole claim unit of it.
+ * A job marked `exactClaim` is held to its target, `settleAmount` rounded up to the claim unit,
+ * when `credited`, what earlier attempts minted, and `held` together reach the target and are
+ * less than EXACT_CLAIM_MARGIN over it: the attempt claims what the target still lacks, nothing
+ * once it is credited.
+ */
+export function claimSize({ held, settleAmount, credited, exactClaim }) {
+  const whole = (held / CLAIM_UNIT) * CLAIM_UNIT;
+  if (!exactClaim) return whole;
+  const target = roundUpToClaimUnit(settleAmount);
+  const total = credited + held;
+  if (total < target || total >= target + EXACT_CLAIM_MARGIN) return whole;
+  if (credited >= target) return 0n;
+  const lacking = roundUpToClaimUnit(target - credited);
+  return lacking < whole ? lacking : whole;
+}
+
+/** Sizes the attempt from the burner's CASH on People and registers it, or settles. */
 async function sizeClaim(record, burner, peoplePort) {
-  const amount = await claimableOn(peoplePort, burner, "burner CASH read");
+  const held = await cashHeldOn(peoplePort, burner, "burner CASH read");
   const claim = record.claim ?? null;
+  const amount = claimSize({
+    held,
+    settleAmount: asBig(record.settleAmount),
+    credited: asBig(claim?.credited ?? "0"),
+    exactClaim: record.exactClaim === true,
+  });
   if (amount === 0n) {
     // Nothing to claim after a part was credited settles for that part. Nothing at all, after
     // the host claimed none, only means the CASH left People with a discarded block and is on
@@ -714,15 +778,19 @@ const nextAttempt = (claim) => ({
   attempts: 0,
 });
 
-/** Nothing more will be registered: what the host minted is the claim, or there was none. */
+/** Nothing more will be registered: what the host minted is the claim, or there was none. A job
+ *  marked `exactClaim` that was credited its target is not short of anything. */
 function settleOnCredited(record) {
   const credited = record.claim.credited ?? "0";
   if (asBig(credited) > 0n) {
+    const inFull =
+      record.exactClaim === true &&
+      asBig(credited) >= roundUpToClaimUnit(asBig(record.settleAmount));
     record.claim = {
       ...record.claim,
       phase: "claimed",
       amount: credited,
-      partial: true,
+      ...(inFull ? {} : { partial: true }),
       at: Date.now(),
     };
     return;
@@ -759,6 +827,7 @@ function describeFunding(record) {
     txs: record.txs,
     fundsSeenAt: record.state?.fundsSeenAt ?? null,
     depositLeftAt: record.state?.depositLeftAt ?? null,
+    priceWaitSince: record.priceWaitSince ?? null,
     depositSeen: record.depositSeen ?? null,
     conversion: record.conversion ?? null,
     claim: record.claim ?? null,
@@ -785,13 +854,24 @@ const hostOwnsClaim = (record) => record.claim?.phase === "claiming";
  *  and the pipeline has to keep watching the conversion's. */
 const hostClaimed = (record) => record.claim?.phase === "claimed";
 
+/** The deposit is on the account and the pool's price does not cover the target with it. */
+const waitingOnPrice = (record) => record.priceWaitSince !== undefined;
+
+/** Stamps the first time a pool job's deposit was found short of the price. Not on a sale's way
+ *  home: the sale re-arms a job that failed, and counts those to tell when to stop. */
+function startPriceWait(record, route) {
+  if (route.tier === "pool" && !record.wayHome) record.priceWaitSince ??= Date.now();
+}
+
 /** True from the first tick that saw funds until the claim is registered with the host. A
  *  recovery waits on the buyer and on People, not on this worker, so its ticks are not worked
- *  time: the clock stops at the trap and resumes with the claim. */
+ *  time: the clock stops at the trap and resumes with the claim. A wait on the price is not
+ *  worked time either. */
 const onTheClock = (record) =>
   !isFinished(record) &&
   !hostOwnsClaim(record) &&
   record.phase !== "recovering" &&
+  !waitingOnPrice(record) &&
   (record.done || record.state.fundsSeenAt !== null);
 
 /**
@@ -841,7 +921,10 @@ function judgeBounds(record, nowMs, read) {
   // The rail's deadline when the surface passed one, the default window otherwise.
   const armedAt = record.armedAt ?? record.createdAt;
   const expiresAt = record.depositExpiresAt ?? armedAt + DEPOSIT_WINDOW_MS;
-  if (read && waitingForDeposit(record) && nowMs > expiresAt) {
+  if (!read || nowMs <= expiresAt) return;
+  if (waitingOnPrice(record)) {
+    fail(record, "expired", "the deposit did not buy the target within the deposit window");
+  } else if (waitingForDeposit(record)) {
     fail(record, "expired", "no deposit arrived within the deposit window");
   }
 }
@@ -939,6 +1022,10 @@ async function convert(record, env) {
     // The tick found a fork and failed after that: what the fork took goes here as it would
     // have at the end of the tick.
     followForks(record, submittedBefore, leftBefore);
+    // Any other fault once the funds were seen is not a wait on the price, unless a cancel landed
+    // during this tick: the stopped job keeps its wait.
+    if (error instanceof FundingPriceError) startPriceWait(record, route);
+    else if (!waitingForDeposit(record) && record.phase !== "failed") delete record.priceWaitSince;
     throw error;
   }
   followForks(record, submittedBefore, leftBefore);
@@ -948,6 +1035,13 @@ async function convert(record, env) {
   delete record.lastError;
   // A completed tick clears any stale submitting marker.
   delete record.submitting;
+  // Money the gate holds short waits on the price; an empty account or a tick past the swap ends
+  // the wait.
+  if (outcome.step === "await-native" && outcome.balances.depositAh > 0n) {
+    startPriceWait(record, route);
+  } else {
+    delete record.priceWaitSince;
+  }
   // Done follows the latest tick: a discarded block takes it back while the conversion goes
   // out again, and the claim already registered waits with the host for the CASH.
   record.done = outcome.step === "done";
@@ -1083,6 +1177,8 @@ async function runConversion(record, env, job) {
           peoplePort.settlementBalance(ss58, CASH_SETTLEMENT, { at }),
         claimRegistered: record.claim != null,
         now: Date.now,
+        // A job cancelled while this tick ran sends nothing.
+        maySubmit: () => record.phase !== "failed",
         // Persisted before the broadcast leaves, so a wake mid-send knows a conversion may be
         // in flight.
         onBeforeSubmit: async (call) => {
@@ -1466,6 +1562,8 @@ export async function tickAllFunding() {
         await tickRecord(record, nowMs);
         read = true;
       } catch (error) {
+        // A pool price found short of the target is a reading of the chain like any other.
+        read = error instanceof FundingPriceError;
         if (error instanceof FundingShortfallError && conversionPending(record)) {
           // The verdict is on a block the chain can still discard: it stands only once the
           // block is final, and a discarded block sends the conversion again instead.

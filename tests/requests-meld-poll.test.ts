@@ -61,6 +61,7 @@ vi.mock("../lib/coinage-live", () => ({
 interface FakeMeldClient extends MeldClientLike {
   status: string;
   providerStatus?: string;
+  buyerReturnedAt?: number;
   /** Thrown by the next status reads instead of answering, when set. */
   failure: Error | null;
   /** Status reads so far, by funding-request id. */
@@ -81,8 +82,12 @@ function fakeMeldClient(status: string): FakeMeldClient {
     getStatus: async (fundingRequestId) => {
       client.reads[fundingRequestId] = (client.reads[fundingRequestId] ?? 0) + 1;
       if (client.failure !== null) throw client.failure;
-      const { status, providerStatus } = client;
-      return providerStatus === undefined ? { status } : { status, providerStatus };
+      const { status, providerStatus, buyerReturnedAt } = client;
+      return {
+        status,
+        ...(providerStatus === undefined ? {} : { providerStatus }),
+        ...(buyerReturnedAt === undefined ? {} : { buyerReturnedAt }),
+      };
     },
     cancel: async () => {
       throw new Error("unused");
@@ -298,6 +303,23 @@ describe("requests store: the Meld poll", () => {
       witnesses: { provider: { status: "receiving", at: FIXTURE_NOW } },
     });
     expect(counting.writesTo(key)).toBe(2);
+  });
+
+  it("the buyer's return, as the adapter reports it, is kept without handing the journey over", async () => {
+    vi.useFakeTimers();
+    const requests = useRequestsStore();
+    const client = fakeMeldClient("session_opened");
+    await requests.create(CARD_REF, migrated(unsubmittedCard));
+    requests.setForeground(CARD_REF);
+
+    requests.startMeldPoll(CARD_REF, client, "mfr");
+    await settled();
+    expect(requests.meldReturned).toBe(false);
+
+    client.buyerReturnedAt = FIXTURE_NOW - MELD_POLL_MS;
+    await nextPoll();
+    expect(requests.meldReturned).toBe(true);
+    expect(requests.meldSubmitted).toBe(false);
   });
 
   it("a 404 stops the poll with the do-not-pay-again message", async () => {

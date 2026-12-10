@@ -3,7 +3,14 @@
 
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { deriveKeypair, deriveKeypairWithSecret, toSchnorrkelSecret } from "@getsome/ephemeral";
-import { FundingHeldError, FundingShortfallError } from "@getsome/funding";
+import {
+  DEFAULT_SLIPPAGE_PCT,
+  DIRECT_SLIPPAGE_PCT,
+  FundingHeldError,
+  FundingPriceError,
+  FundingShortfallError,
+} from "@getsome/funding";
+import { DEFAULT_WITHDRAW_SLIPPAGE_PCT } from "@getsome/withdraw";
 import { PaymentTopUpErr, PaymentTopUpStatusErr } from "@novasamatech/host-api";
 import { topUpIdFor } from "../worker/src/topup-id.js";
 
@@ -82,6 +89,7 @@ vi.mock("@getsome/funding", async (importOriginal) => ({
 }));
 
 vi.mock("@getsome/people", () => ({
+  CASH_LOCATION: { fake: "cash" },
   CASH_SETTLEMENT: { kind: "foreign", id: "cash" },
   createPeopleChainPort: () => ({ settlementBalance: mocks.settlementBalance }),
 }));
@@ -141,6 +149,42 @@ const storedJob = (sessionId = "s-1"): StoredJob =>
   (mocks.stored.get("getsome.funding.jobs") as { [id: string]: StoredJob })[sessionId];
 
 const outcome = (step: string) => ({ step, balances: {}, submitted: false });
+
+type Tick = (
+  input: unknown,
+  state: { fundsSeenAt: number | null; nonceAtSubmit: number | null },
+) => Promise<unknown>;
+
+/** A tick past the first sight of funds whose gate holds `depositAh` short of the target. */
+const heldAtGate =
+  (depositAh: bigint): Tick =>
+  async (_input, state) => {
+    state.fundsSeenAt ??= Date.now();
+    return { ...outcome("await-native"), balances: { depositAh } };
+  };
+
+/** A tick whose gate passed and whose swap step threw `error`. */
+const failedAtSwap =
+  (error: Error): Tick =>
+  async (_input, state) => {
+    state.fundsSeenAt ??= Date.now();
+    throw error;
+  };
+
+const PRICE_SHORT = new FundingPriceError("pool quote 9 is below the target 10");
+const FAULT = new Error("dry run failed");
+
+/** A tick whose gate holds a deposit short before the pipeline ever took it. */
+const shortOnArrival: Tick = async () => ({
+  ...outcome("await-native"),
+  balances: { depositAh: 5n },
+});
+
+/** A swap found short of the price while an earlier submit is still owed its answer. */
+const shortWithSubmitOwed: Tick = async (input, state) => {
+  state.nonceAtSubmit = 7;
+  return failedAtSwap(PRICE_SHORT)(input, state);
+};
 
 const toHex = (bytes: Uint8Array) =>
   `0x${Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("")}`;
@@ -238,6 +282,13 @@ async function cancelled(engine: Engine): Promise<void> {
   expect(storedJob()).toMatchObject({ phase: "failed", failure: "cancelled" });
 }
 
+/** The deposit window ends the job on the next pass. Fake timers only. */
+async function windowEnded(engine: Engine): Promise<void> {
+  vi.advanceTimersByTime(86_400_000 + 1);
+  await engine.tickAllFunding();
+  expect(storedJob()).toMatchObject({ phase: "failed", failure: "expired" });
+}
+
 afterEach(() => {
   vi.useRealTimers();
 });
@@ -268,6 +319,22 @@ describe("worker funding engine", () => {
       JSON.stringify({ ...HANDOFF, sessionId: "s-3", settleAmount: "1234567" }),
     );
     expect(sixDecimals).toMatchObject({ sessionId: "s-3", phase: "starting" });
+  });
+
+  it("takes the default slippage for a hand-off without one, and refuses one above what the page sizes a deposit with", async () => {
+    armSeams();
+    const engine = await freshEngine();
+    await engine.startFunding(JSON.stringify(HANDOFF));
+    expect(storedJob().slippagePct).toBe(DEFAULT_SLIPPAGE_PCT);
+    const most = Math.max(DEFAULT_SLIPPAGE_PCT, DIRECT_SLIPPAGE_PCT);
+    await engine.startFunding(JSON.stringify({ ...HANDOFF, sessionId: "s-2", slippagePct: most }));
+    expect(storedJob("s-2").slippagePct).toBe(most);
+    const refused = await engine.startFunding(
+      JSON.stringify({ ...HANDOFF, sessionId: "s-3", slippagePct: most + 0.01 }),
+    );
+    expect(refused).toMatchObject({ error: "invalid" });
+    expect(refused.reason).toContain("slippagePct");
+    expect(storedJob("s-3")).toBeUndefined();
   });
 
   it("converts through the recorded route, never a fresh decision, and reads a record without one as pool", async () => {
@@ -1847,7 +1914,13 @@ describe("worker funding engine", () => {
     armSeams();
     const engine = await freshEngine();
     await engine.startFunding(
-      JSON.stringify({ ...HANDOFF, tier: "pool", external: "USDC", quotedDeposit: "10300000" }),
+      JSON.stringify({
+        ...HANDOFF,
+        tier: "pool",
+        external: "USDC",
+        quotedDeposit: "10300000",
+        exactClaim: true,
+      }),
     );
     const amended = await engine.amendFunding(
       JSON.stringify({
@@ -1864,9 +1937,15 @@ describe("worker funding engine", () => {
       tier: "dotusd",
       quotedDeposit: "8000000",
     });
-    // The old route's stable is gone with it, and the job's identity is kept.
+    // The old route's stable is gone with it, and the job's identity and its claim's mark are
+    // kept.
     expect(job.external).toBeUndefined();
-    expect(job).toMatchObject({ sessionId: "s-1", label: HANDOFF.label, phase: "starting" });
+    expect(job).toMatchObject({
+      sessionId: "s-1",
+      label: HANDOFF.label,
+      phase: "starting",
+      exactClaim: true,
+    });
 
     // Once the worker has seen funds the job is no longer amended.
     mocks.tickOnce.mockImplementationOnce(async (_input, state) => {
@@ -1901,6 +1980,45 @@ describe("worker funding engine", () => {
     expect(storedJob().settleAmount).toBe(HANDOFF.settleAmount);
   });
 
+  it.each<[string, Tick, (engine: Engine) => Promise<void>, boolean]>([
+    ["held short at the gate", heldAtGate(5n), async () => {}, true],
+    ["found short at the swap", failedAtSwap(PRICE_SHORT), async () => {}, true],
+    ["ended by the deposit window", failedAtSwap(PRICE_SHORT), windowEnded, true],
+    ["with a submit owed its answer", shortWithSubmitOwed, async () => {}, false],
+    ["cancelled", shortOnArrival, cancelled, false],
+  ])(
+    "amends a job waiting on the pool price unless it sent anything or ended another way: %s",
+    async (_name, tick, after, amends) => {
+      armSeams();
+      vi.useFakeTimers();
+      const engine = await freshEngine();
+      await engine.startFunding(
+        JSON.stringify({ ...HANDOFF, depositExpiresAt: Date.now() + 86_400_000 }),
+      );
+      mocks.tickOnce.mockImplementation(tick);
+      const since = Date.now();
+      await engine.tickAllFunding();
+      await after(engine);
+
+      const depositExpiresAt = Date.now() + 86_400_000;
+      const amended = await engine.amendFunding(
+        JSON.stringify({ ...HANDOFF, settleAmount: "9300000", depositExpiresAt }),
+      );
+      if (!amends) {
+        expect(amended).toMatchObject({ error: "invalid" });
+        expect(storedJob().settleAmount).toBe(HANDOFF.settleAmount);
+        return;
+      }
+      expect(amended.error).toBeUndefined();
+      // A job the window ended runs again under the hand-off's window, not the one that ended it.
+      await engine.tickAllFunding();
+      const job = storedJob();
+      expect(job).toMatchObject({ settleAmount: "9300000", priceWaitSince: since });
+      expect(job.failure).toBeUndefined();
+      if (after === windowEnded) expect(job.depositExpiresAt).toBe(depositExpiresAt);
+    },
+  );
+
   it("cancels a job still waiting for its deposit, and answers known:false for one it never had", async () => {
     armSeams();
     const engine = await freshEngine();
@@ -1928,6 +2046,39 @@ describe("worker funding engine", () => {
     expect((await engine.tickAllFunding()).ticked).toBe(1);
   });
 
+  it.each<[string, Tick, boolean]>([
+    ["found short at the swap", failedAtSwap(PRICE_SHORT), true],
+    ["with a submit owed its answer", shortWithSubmitOwed, false],
+    ["failed at the swap for another reason", failedAtSwap(FAULT), false],
+  ])(
+    "cancels a job that saw funds only while it holds them on the pool price with nothing sent: %s",
+    async (_name, tick, stops) => {
+      armSeams();
+      vi.useFakeTimers();
+      const engine = await freshEngine();
+      await engine.startFunding(JSON.stringify(HANDOFF));
+      mocks.tickOnce.mockImplementation(tick);
+      const since = Date.now();
+      await engine.tickAllFunding();
+
+      const answer = await engine.cancelFunding(JSON.stringify({ sessionId: "s-1" }));
+      if (!stops) {
+        expect(answer.failure).toBeUndefined();
+        expect((await engine.tickAllFunding()).ticked).toBe(1);
+        return;
+      }
+      expect(answer).toMatchObject({
+        phase: "failed",
+        failure: "cancelled",
+        priceWaitSince: since,
+      });
+      expect((await engine.tickAllFunding()).ticked).toBe(0);
+      await engine.startFunding(JSON.stringify(HANDOFF));
+      expect(storedJob()).toMatchObject({ phase: "starting", priceWaitSince: since });
+      expect(storedJob().failure).toBeUndefined();
+    },
+  );
+
   it("keeps a cancel that lands while a tick is reading the chain", async () => {
     armSeams();
     const engine = await freshEngine();
@@ -1938,6 +2089,31 @@ describe("worker funding engine", () => {
     });
     await engine.tickAllFunding();
     expect(storedJob()).toMatchObject({ phase: "failed", failure: "cancelled" });
+  });
+
+  it("lets a tick submit until a cancel lands on its job, which then keeps its wait on the price", async () => {
+    armSeams();
+    vi.useFakeTimers();
+    const engine = await freshEngine();
+    await engine.startFunding(JSON.stringify(HANDOFF));
+    mocks.tickOnce.mockImplementationOnce(failedAtSwap(PRICE_SHORT));
+    const since = Date.now();
+    await engine.tickAllFunding();
+
+    const maySubmit: boolean[] = [];
+    mocks.tickOnce.mockImplementationOnce(async (input: { maySubmit: () => boolean }) => {
+      maySubmit.push(input.maySubmit());
+      await engine.cancelFunding(JSON.stringify({ sessionId: "s-1" }));
+      maySubmit.push(input.maySubmit());
+      throw new Error("funding program not sent");
+    });
+    await engine.tickAllFunding();
+    expect(maySubmit).toEqual([true, false]);
+    expect(storedJob()).toMatchObject({
+      phase: "failed",
+      failure: "cancelled",
+      priceWaitSince: since,
+    });
   });
 
   it("counts only the time the worker was running toward the run bound", async () => {
@@ -2017,6 +2193,82 @@ describe("worker funding engine", () => {
     expect((await engine.tickAllFunding()).ticked).toBe(0);
   });
 
+  it.each<[string, object, Tick, boolean]>([
+    ["the gate holds the deposit short", {}, heldAtGate(5n), true],
+    ["the swap finds the quote under the target", {}, failedAtSwap(PRICE_SHORT), true],
+    ["the gate reads an empty account", {}, heldAtGate(0n), false],
+    [
+      "the gate reads an empty account after a wait on the price",
+      {},
+      vi.fn(heldAtGate(0n)).mockImplementationOnce(heldAtGate(5n)),
+      false,
+    ],
+    [
+      "the gate holds a PSM job's deposit short",
+      { tier: "psm", external: "USDT", feeRate: 5_000 },
+      heldAtGate(5n),
+      false,
+    ],
+    [
+      "a way home's swap finds the quote under the target",
+      { wayHome: true },
+      failedAtSwap(PRICE_SHORT),
+      false,
+    ],
+    ["the swap fails for another reason", {}, failedAtSwap(FAULT), false],
+    [
+      "the swap fails for another reason after a wait on the price",
+      {},
+      vi.fn(failedAtSwap(FAULT)).mockImplementationOnce(failedAtSwap(PRICE_SHORT)),
+      false,
+    ],
+  ])(
+    "keeps only a pool job's wait on the price off the run clock: %s",
+    async (_name, route, tick, waits) => {
+      armSeams();
+      vi.useFakeTimers();
+      const engine = await freshEngine();
+      await engine.startFunding(JSON.stringify({ ...HANDOFF, ...route }));
+      mocks.tickOnce.mockImplementation(tick);
+      const since = Date.now();
+      const ticks = Math.ceil(900_000 / 30_000) + 3;
+      for (let i = 0; i < ticks; i += 1) {
+        await engine.tickAllFunding();
+        vi.advanceTimersByTime(30_000);
+      }
+      expect(storedJob().priceWaitSince).toBe(waits ? since : undefined);
+      expect((await sessionStatus(engine)).priceWaitSince).toBe(waits ? since : null);
+      expect(storedJob().failure).toBe(waits ? undefined : "timeout");
+      if (waits) expect(storedJob().state.workedMs).toBe(0);
+    },
+  );
+
+  it("ends a wait on the price with the deposit window, keeps its start through a restart, a re-arm and a fault at the gate, and drops it once the conversion is out", async () => {
+    armSeams();
+    vi.useFakeTimers();
+    const started = await freshEngine();
+    await started.startFunding(JSON.stringify(HANDOFF));
+    mocks.tickOnce.mockImplementation(failedAtSwap(PRICE_SHORT));
+    const since = Date.now();
+    await started.tickAllFunding();
+
+    vi.advanceTimersByTime(86_400_000 + 1);
+    const engine = await freshEngine();
+    await engine.tickAllFunding();
+    expect(storedJob()).toMatchObject({ phase: "failed", failure: "expired" });
+    expect(storedJob().lastError).toContain("did not buy the target");
+
+    await engine.startFunding(JSON.stringify(HANDOFF));
+    mocks.tickOnce.mockRejectedValueOnce(new Error("rpc blip"));
+    await engine.tickAllFunding();
+    expect(storedJob()).toMatchObject({ lastError: "rpc blip", priceWaitSince: since });
+
+    mocks.tickOnce.mockResolvedValueOnce(outcome("swap"));
+    await engine.tickAllFunding();
+    expect(storedJob().phase).toBe("swap");
+    expect(storedJob().priceWaitSince).toBeUndefined();
+  });
+
   it("registers the landed CASH under the burner's public key and follows the claim over one subscription", async () => {
     armSeams();
     const engine = await engineWithLandedJob();
@@ -2080,29 +2332,32 @@ describe("worker funding engine", () => {
     armSeams();
     const engine = await freshEngine();
     const OFFSET = 1_000_000;
-    // Refused up front: an offset the id's counter cannot hold, and a floor that is not a share.
+    // Refused up front: an offset the id's counter cannot hold, and a floor further under the
+    // quote than a withdrawal's own slippage.
     for (const bad of [{ claimIdOffset: -1 }, { claimIdOffset: 2.5 }, { claimIdOffset: 2 ** 32 }]) {
       const refused = await engine.startFunding(JSON.stringify({ ...HANDOFF, ...bad }));
       expect(refused).toMatchObject({ error: "invalid" });
       expect(refused.reason).toContain("claimIdOffset");
     }
-    const noShare = await engine.startFunding(JSON.stringify({ ...HANDOFF, quoteFloorPct: 100 }));
-    expect(noShare.reason).toContain("quoteFloorPct");
+    const tooLow = await engine.startFunding(
+      JSON.stringify({ ...HANDOFF, quoteFloorPct: DEFAULT_WITHDRAW_SLIPPAGE_PCT + 0.01 }),
+    );
+    expect(tooLow.reason).toContain("quoteFloorPct");
 
     await engine.startFunding(
       JSON.stringify({
         ...HANDOFF,
         settleAmount: "10000",
         claimIdOffset: OFFSET,
-        quoteFloorPct: 2.5,
+        quoteFloorPct: 0.5,
       }),
     );
-    expect(storedJob()).toMatchObject({ claimIdOffset: OFFSET, quoteFloorPct: 2.5 });
+    expect(storedJob()).toMatchObject({ claimIdOffset: OFFSET, quoteFloorPct: 0.5 });
     mocks.tickOnce.mockResolvedValueOnce(outcome("done"));
     mocks.settlementBalance.mockResolvedValueOnce(SETTLE);
     mocks.registerTopUp.mockResolvedValue(undefined);
     await engine.tickAllFunding();
-    expect(mocks.tickOnce.mock.calls[0]![0]).toMatchObject({ quoteFloorPct: 2.5 });
+    expect(mocks.tickOnce.mock.calls[0]![0]).toMatchObject({ quoteFloorPct: 0.5 });
     // Never the key's own public key, which its first payment was registered under.
     const firstId = topUpIdFor(BURNER.publicKey, OFFSET);
     expect(firstId).not.toEqual(BURNER.publicKey);
@@ -2315,6 +2570,81 @@ describe("worker funding engine", () => {
       amount: credited.toString(),
       partial: true,
     });
+    expect((await engine.tickAllFunding()).ticked).toBe(0);
+  });
+
+  it.each<[string, { held: bigint; credited?: bigint; settleAmount?: bigint }, bigint, bigint]>([
+    ["a third of a cent over the target", { held: 10_003_400n }, 10_000_000n, 10_000_000n],
+    ["just under two cents over", { held: 10_019_900n }, 10_000_000n, 10_010_000n],
+    ["two cents over", { held: 10_020_000n }, 10_020_000n, 10_020_000n],
+    ["well over", { held: 10_111_900n }, 10_110_000n, 10_110_000n],
+    ["short of the target", { held: 9_987_600n }, 9_980_000n, 9_980_000n],
+    [
+      "the rest after a part was credited",
+      { held: 4_013_400n, credited: 6_000_000n },
+      4_000_000n,
+      4_010_000n,
+    ],
+    [
+      "what is left once the target was credited",
+      { held: 13_400n, credited: 10_000_000n },
+      0n,
+      10_000n,
+    ],
+    [
+      "a target off the claim unit",
+      { held: 10_023_400n, settleAmount: 10_005_000n },
+      10_010_000n,
+      10_020_000n,
+    ],
+  ])("sizes a claim with and without the mark: %s", async (_name, landing, marked, plain) => {
+    const { claimSize } = await freshEngine();
+    const sizing = { credited: 0n, settleAmount: 10_000_000n, ...landing };
+    expect(claimSize({ ...sizing, exactClaim: true })).toBe(marked);
+    expect(claimSize({ ...sizing, exactClaim: false })).toBe(plain);
+  });
+
+  it("claims a marked job's target, and ends claimed in full when only the rest is left on the burner", async () => {
+    armSeams();
+    const engine = await freshEngine();
+    await engine.startFunding(JSON.stringify({ ...HANDOFF, exactClaim: true }));
+    mocks.tickOnce.mockImplementationOnce(async (_input, state) => {
+      state.attempts = 1;
+      state.nonceAtSubmit = 0;
+      return outcome("done");
+    });
+    const rest = 13_400n;
+    mocks.settlementBalance.mockResolvedValueOnce(SETTLE + rest);
+    mocks.registerTopUp.mockResolvedValue(undefined);
+    await engine.tickAllFunding();
+    expect(mocks.registerTopUp).toHaveBeenCalledExactlyOnceWith(
+      SETTLE,
+      expect.any(Uint8Array),
+      BURNER.publicKey,
+    );
+    expect(storedJob()).toMatchObject({
+      exactClaim: true,
+      claim: { phase: "claiming", amount: SETTLE.toString() },
+    });
+
+    // The conversion went out again before the host settled, so the burner is sized once more:
+    // the target is credited and the rest is not a claim.
+    mocks.tickOnce.mockImplementationOnce(async (_input, state) => {
+      state.attempts = 2;
+      state.nonceAtSubmit = null;
+      return outcome("done");
+    });
+    await engine.tickAllFunding();
+    pushStatus(claimed(true));
+    expect((await sessionStatus(engine)).claim).toMatchObject({ phase: "sizing", attempt: 1 });
+    mocks.settlementBalance.mockResolvedValueOnce(rest);
+    expect((await engine.tickAllFunding()).ticked).toBe(1);
+    expect(mocks.registerTopUp).toHaveBeenCalledTimes(1);
+    expect(storedJob()).toMatchObject({
+      phase: "done",
+      claim: { phase: "claimed", amount: SETTLE.toString(), credited: SETTLE.toString() },
+    });
+    expect(storedJob().claim.partial).toBeUndefined();
     expect((await engine.tickAllFunding()).ticked).toBe(0);
   });
 

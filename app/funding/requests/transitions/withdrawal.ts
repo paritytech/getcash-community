@@ -2,11 +2,12 @@
 // returns the same object when nothing changes.
 //
 // Forward moves are money and the worker: CASH seen on the key, by anyone, completes the payment
-// leg; the worker's steps carry the conversion; the worker's landing hands over to the rail, or
-// completes the request when the destination is Asset Hub itself; the provider's word, read by
-// the worker, carries the rail leg to sent. Side exits are the host's refusal of the payment, the
-// clock on an unpaid request, the worker's failures, the provider's failures, and the user's
-// cancel while nothing was paid. Money resurrects any side exit left from the payment leg.
+// leg; the worker's steps carry the conversion; the worker's landing hands over to the rail, and
+// its done completes the request when the destination is Asset Hub itself; the provider's word,
+// read by the worker, carries the rail leg to sent. Side exits are the host's refusal of the
+// payment, the clock on an unpaid request, the worker's failures, the provider's failures, and
+// the user's cancel while nothing was paid. Money resurrects any side exit left from the payment
+// leg.
 //
 // A fiat sale has one step before all of that: the page reads the provider's order until the
 // purse is asked. The deposit address it names, checked against the amount and asset the sale
@@ -232,6 +233,7 @@ function workerWitness(job: WithdrawJobView, at: number): Witnesses["worker"] {
     ...(job.lastError === undefined ? {} : { lastError: job.lastError }),
     ...(job.txs === undefined ? {} : { txs: job.txs }),
     ...(job.received == null ? {} : { received: job.received }),
+    ...(job.waitingSince == null ? {} : { waitingSince: job.waitingSince }),
   };
 }
 
@@ -262,8 +264,11 @@ function applyWorker(
     next = { ...next, residue: job.residue };
   }
   if (job.fundsSeenAt !== null) next = paidSeen(next, job.fundsSeenAt, "worker");
-  // The message leg is done: the PAS reached Asset Hub. Only a record short of the rail leg moves.
-  if ((job.landed || job.done) && withdrawalRankOf(next) < 3) next = arrived(next, at);
+  // The message leg is done: the PAS reached Asset Hub. Only a record short of the rail leg
+  // moves, and one whose destination is Asset Hub itself only once its job is done: the key may
+  // still have to send the funds on.
+  const reached = next.rail.provider === "direct" ? job.done : job.landed || job.done;
+  if (reached && withdrawalRankOf(next) < 3) next = arrived(next, at);
   if (job.rail !== undefined) next = railRead(next, job.rail, at);
   const rank = withdrawalRankOf(next);
   if (job.phase === "failed") {
@@ -289,8 +294,10 @@ function applyWorker(
           recoverable: true,
         });
       case "held":
-        // The PSM refused the redeem three times for a reason waiting cannot clear. The CASH is
-        // still on the key; a retry re-arms the worker's count.
+        // The PSM refused the redeem three times for a reason waiting cannot clear, or had no
+        // room for it for as long as the worker waits, or the pool chosen instead could not land
+        // its minimum. The CASH is still on the key; a retry re-arms the worker's count and its
+        // wait.
         if (rank < 1) return next;
         return failed(next, at, {
           kind: "held",
@@ -311,13 +318,15 @@ function applyWorker(
           recoverable: false,
         });
       case "unfundable":
-        // The price moved past what the sale promised its provider before anything left People.
-        // The worker sends the CASH home.
+        // The price moved past what the withdrawal is held to, what a sale promised its provider
+        // or the least a crypto withdrawal may land: before its funds left the key, or under its
+        // sale on Asset Hub, which left them on the key there. The worker sends them home, so
+        // there is nothing to try again.
         if (rank < 1) return next;
         return failed(next, at, {
           kind: "unfundable",
           step: "convert",
-          message: job.lastError ?? "the sale can no longer pay what it promised the provider",
+          message: job.lastError ?? "the withdrawal can no longer land what it is held to",
           recoverable: false,
         });
       case "unresolved":
@@ -387,7 +396,14 @@ function applySale(record: WithdrawalRecord, observation: SaleObservation): With
   if (sale === undefined || record.rail.provider !== "meld") return record;
   const { at, sale: reading } = observation;
   const status = { status: reading.status, providerStatus: reading.providerStatus };
-  const unchanged = sale.status === status.status && sale.providerStatus === status.providerStatus;
+  // The adapter's clock, never later than this device's.
+  const returnedAt =
+    sale.returnedAt ??
+    (reading.buyerReturnedAt === undefined ? undefined : Math.min(reading.buyerReturnedAt, at));
+  const unchanged =
+    sale.status === status.status &&
+    sale.providerStatus === status.providerStatus &&
+    sale.returnedAt === returnedAt;
   const next: WithdrawalRecord = unchanged
     ? record
     : {
@@ -398,6 +414,7 @@ function applySale(record: WithdrawalRecord, observation: SaleObservation): With
           ...(reading.providerStatus === undefined
             ? {}
             : { providerStatus: reading.providerStatus }),
+          ...(returnedAt === undefined ? {} : { returnedAt }),
         },
       };
   if (!saleBeforePurse(next)) return next;
@@ -614,14 +631,11 @@ function applyUser(record: WithdrawalRecord, observation: UserObservation): With
       const worker = record.witnesses.worker;
       const step: SendingStep =
         worker?.known && isSendingStep(worker.phase) ? worker.phase : "swap";
-      if (worker?.known !== true) return { ...rest, status: { kind: "converting", at, step } };
+      const retried: WithdrawalRecord = { ...rest, status: { kind: "converting", at, step } };
+      if (worker?.known !== true) return retried;
       // The failed attempt's ending is over with the retry; the transactions it filed still stand.
       const { failure: _failure, lastError: _lastError, ...kept } = worker;
-      return {
-        ...rest,
-        status: { kind: "converting", at, step },
-        witnesses: { ...rest.witnesses, worker: kept },
-      };
+      return { ...retried, witnesses: { ...rest.witnesses, worker: kept } };
     }
     case "sale-unfundable":
       // Only before the purse was asked: after that the worker's own floor decides.
@@ -642,6 +656,7 @@ function applyUser(record: WithdrawalRecord, observation: UserObservation): With
     case "meld-submitted":
     case "deposit-skipped":
     case "deposit-accepted":
+    case "deposit-taken-back":
     case "recovery-token-picked":
       return record;
   }

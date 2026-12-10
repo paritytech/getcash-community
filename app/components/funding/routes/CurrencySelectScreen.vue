@@ -4,7 +4,7 @@
 // the regions that cannot take this purchase follow those, under the reason they cannot.
 // Picking commits and returns; nothing here re-quotes on its own.
 import { computed, ref } from "vue";
-import { regionForCountry } from "~~/lib/region";
+import { countryFiat } from "~~/lib/region";
 import { isPickable, regionGroups, trimAmount, type CountryOption } from "~~/lib/supported";
 import { currencyName } from "../../../utils/currency";
 import ErrorState from "../../ui/ErrorState.vue";
@@ -43,9 +43,7 @@ const query = ref("");
 /** The country's fiat: the corridor's own where the catalog priced one, else the region's, else
  *  null — a name we would have to guess is worse than no second line. */
 function fiatFor(o: CountryOption): string | null {
-  if (o.fiat) return o.fiat;
-  const region = regionForCountry(o.country);
-  return region.country === o.country ? region.fiat : null;
+  return o.fiat || countryFiat(o.country);
 }
 
 /**

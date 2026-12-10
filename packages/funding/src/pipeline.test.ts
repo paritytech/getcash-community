@@ -17,14 +17,17 @@ import {
 import {
   decideStep,
   DEFAULT_SLIPPAGE_PCT,
+  directSlippagePct,
   discoverPool,
   exchangeFloor,
   freshTickState,
   FundingHeldError,
+  FundingPriceError,
   FundingShortfallError,
   FundingTrappedError,
   isConverted,
   keepAliveNative,
+  leftToConvert,
   sentAmountOf,
   DEPOSIT_GONE_AFTER_MS,
   MAX_PROGRAM_REJECTIONS,
@@ -76,6 +79,9 @@ const POOL: ConversionRoute = { tier: "pool" };
 const ROUTE: PsmRoute = { tier: "psm", external: "USDT", feeRate: 5_000 };
 /** The batch's dispatch fee as ChargeAssetTxPayment charges it: the pool's USDT price for DISPATCH. */
 const DISPATCH_USDT = 7_000n;
+/** The margin kept out of the mint for the dispatch fee, left on the burner by a charge at the
+ *  price. */
+const DISPATCH_MARGIN_USDT = withFeeMargin(DISPATCH_USDT) - DISPATCH_USDT;
 /** The scripted runtime's answers for the PSM program's own fees, in USDT. */
 const LOCAL_USDT = 90n;
 const DELIVERY_USDT = 10n;
@@ -87,15 +93,16 @@ const MIN_BALANCE = 70_000n;
 /** Kept out of the mint beside the dispatch fee: the min_balance and the fee allowance. */
 const HELD_BACK = MIN_BALANCE + ALLOWANCE;
 /** The USDT the buyer is asked for: the mint that pays out the target, what stays out of the mint,
- *  and the one cushion over every fee. The cushion is not held back, so it mints as extra CASH
- *  unless the pool has moved against the dispatch fee. */
+ *  and the one cushion over every fee. */
 const PSM_DEPOSIT =
   sizePsmMint(BUY, ROUTE).externalIn +
   MIN_BALANCE +
   withFeeMargin(DISPATCH_USDT + LOCAL_USDT + DELIVERY_USDT);
-/** What lands on People when the pool has not moved: the mint over the whole deposit, less the
- *  destination fee. Above the target by the part of the cushion the fees did not take. */
-const PSM_LANDED = psmMintOut(PSM_DEPOSIT - DISPATCH_USDT - HELD_BACK, ROUTE.feeRate) - BUFFER;
+/** What lands on People: the mint over what the fees and their cushion leave of the deposit, less
+ *  the destination fee. */
+const PSM_LANDED =
+  psmMintOut(PSM_DEPOSIT - DISPATCH_USDT - DISPATCH_MARGIN_USDT - HELD_BACK, ROUTE.feeRate) -
+  BUFFER;
 
 // The stable pool tier: the same target from a USDC deposit, through the USDC/PAS pool and then
 // the PAS/CASH pool, every fee in USDC.
@@ -104,6 +111,9 @@ const STABLE_ROUTE: ConversionRoute = { tier: "pool", external: "USDC" };
 const STABLE_QUOTED = 1_300_000n;
 /** The program's dispatch fee as ChargeAssetTxPayment charges it: the pool's USDC price for DISPATCH. */
 const DISPATCH_STABLE = 7_000n;
+/** The margin kept out of the exchange for the dispatch fee, left on the burner by a charge at
+ *  the price. */
+const DISPATCH_MARGIN_STABLE = withFeeMargin(DISPATCH_STABLE) - DISPATCH_STABLE;
 /** The scripted runtime's answers for the program's own fees, in USDC. */
 const LOCAL_STABLE = 90n;
 const DELIVERY_QUOTED = 10n;
@@ -119,8 +129,7 @@ const ALLOWANCE_STABLE = withFeeMargin(FEES_STABLE);
 /** Kept out of the exchange beside the dispatch fee: the min_balance and the fee allowance. */
 const HELD_BACK_STABLE = MIN_BALANCE + ALLOWANCE_STABLE;
 /** The gate the worker waits for: the plain two-hop quote, the min_balance and one cushion over
- *  every fee. The cushion is not held back, so it is exchanged too unless the pool has moved
- *  against the dispatch fee. */
+ *  every fee. */
 const STABLE_DEPOSIT =
   STABLE_QUOTED + MIN_BALANCE + withFeeMargin(DISPATCH_STABLE + LOCAL_STABLE + DELIVERY_STABLE);
 
@@ -1724,24 +1733,25 @@ describe("tickOnce on the PSM tier", () => {
     expect(run.steps).toEqual(["swap", "await-arrival", "done"]);
     expect(run.txs).toEqual(["swap"]);
     expect(run.state).toMatchObject({ attempts: 1, xcmSubmitted: true, psmRefusals: 0 });
-    // The destination fee took the buffer exactly, so the target landed plus the cushion the
-    // dispatch fee did not need: it is asked for but not held back, so it mints. The burner keeps
-    // USDt's min_balance, which kept its account alive through the batch, plus the unspent tenth
-    // of the fee allowance the program deposited back.
+    // The destination fee took the buffer exactly, so the target landed. The burner keeps USDt's
+    // min_balance, which kept its account alive through the batch, the unspent tenth of the fee
+    // allowance the program deposited back, and the margin the dispatch fee did not need.
     expect(world.state.underlyingPeople).toBe(PSM_LANDED);
-    expect(PSM_LANDED).toBeGreaterThan(SETTLE);
-    expect(world.state.usdtAh).toBe(MIN_BALANCE + ALLOWANCE - FEES_USDT);
+    expect(PSM_LANDED).toBeGreaterThanOrEqual(SETTLE);
+    expect(world.state.usdtAh).toBe(MIN_BALANCE + ALLOWANCE - FEES_USDT + DISPATCH_MARGIN_USDT);
 
     const [tx] = world.state.txs;
-    // The mint takes everything the dispatch fee and the held-back USDT leave, at the route's fee
-    // verbatim, so it covers the target and mints the unused cushion on top.
-    expect(tx!.mint.external_amount).toBe(PSM_DEPOSIT - DISPATCH_USDT - HELD_BACK);
+    // The mint takes everything the dispatch fee with its margin and the held-back USDT leave, at
+    // the route's fee verbatim, so it covers the target.
+    expect(tx!.mint.external_amount).toBe(
+      PSM_DEPOSIT - DISPATCH_USDT - DISPATCH_MARGIN_USDT - HELD_BACK,
+    );
     expect(psmMintOut(tx!.mint.external_amount, ROUTE.feeRate)).toBeGreaterThanOrEqual(BUY);
     expect(tx!.mint.max_fee).toBe(ROUTE.feeRate);
     // The program withdraws what the mint paid out and the fee allowance in USDT, pays the fees
     // from that allowance, exchanges nothing, and ends by refunding the surplus.
     const withdrawn = instruction(tx!.args, "WithdrawAsset") as Fungible[];
-    // Everything the mint paid out, the unused cushion included.
+    // Everything the mint paid out.
     expect(withdrawn.find(isCash)!.fun.value).toBe(PSM_LANDED + BUFFER);
     expect(withdrawn.find(isUsdt)!.fun.value).toBe(ALLOWANCE);
     const payFees = (instruction(tx!.args, "PayFees") as { asset: Fungible }).asset;
@@ -1801,9 +1811,9 @@ describe("tickOnce on the PSM tier", () => {
     const run = await drive(world, 4, freshTickState(), ROUTE);
     expect(run.steps).toEqual(["swap", "done"]);
     expect(world.state.txs[0]!.mint.external_amount).toBe(
-      PSM_DEPOSIT + 1_000_000n - DISPATCH_USDT - HELD_BACK,
+      PSM_DEPOSIT + 1_000_000n - DISPATCH_USDT - DISPATCH_MARGIN_USDT - HELD_BACK,
     );
-    expect(world.state.usdtAh).toBe(MIN_BALANCE + ALLOWANCE - FEES_USDT);
+    expect(world.state.usdtAh).toBe(MIN_BALANCE + ALLOWANCE - FEES_USDT + DISPATCH_MARGIN_USDT);
     expect(world.state.underlyingPeople).toBeGreaterThan(SETTLE);
     expect(run.transients).toEqual([]);
   });
@@ -1906,7 +1916,7 @@ describe("tickOnce on the PSM tier", () => {
     expect(retry.steps).toEqual(["swap", "done"]);
     expect(state).toMatchObject({ attempts: 2, psmRefusals: 1, xcmSubmitted: true });
     expect(world.state.underlyingPeople).toBe(PSM_LANDED);
-    expect(world.state.usdtAh).toBe(MIN_BALANCE + ALLOWANCE - FEES_USDT);
+    expect(world.state.usdtAh).toBe(MIN_BALANCE + ALLOWANCE - FEES_USDT + DISPATCH_MARGIN_USDT);
   });
 });
 
@@ -1923,17 +1933,19 @@ describe("tickOnce on the stable pool tier", () => {
     expect(run.txs).toEqual(["swap"]);
     expect(run.state).toMatchObject({ attempts: 1, xcmSubmitted: true });
     expect(world.state.underlyingPeople).toBeGreaterThanOrEqual(SETTLE);
-    // The burner keeps the stable's min_balance, which kept its account alive, plus the unspent
-    // tenth of the fee allowance the program deposited back.
-    expect(world.state.stableAh).toBe(MIN_BALANCE + ALLOWANCE_STABLE - FEES_STABLE);
+    // The burner keeps the stable's min_balance, which kept its account alive, the unspent tenth
+    // of the fee allowance the program deposited back, and the margin the dispatch fee did not need.
+    expect(world.state.stableAh).toBe(
+      MIN_BALANCE + ALLOWANCE_STABLE - FEES_STABLE + DISPATCH_MARGIN_STABLE,
+    );
     expect(run.transients).toEqual([]);
 
     const [tx] = world.state.txs;
     const args = tx!.args;
-    // Everything the dispatch fee and the held-back stable leave is exchanged: the plain quote
-    // plus the cushion the fees did not take.
-    const spend = STABLE_DEPOSIT - DISPATCH_STABLE - HELD_BACK_STABLE;
-    expect(spend).toBeGreaterThan(STABLE_QUOTED);
+    // Everything the dispatch fee with its margin and the held-back stable leave is exchanged:
+    // the plain quote.
+    const spend = STABLE_DEPOSIT - DISPATCH_STABLE - DISPATCH_MARGIN_STABLE - HELD_BACK_STABLE;
+    expect(spend).toBe(STABLE_QUOTED);
     const withdrawn = instruction(args, "WithdrawAsset") as Fungible[];
     expect(withdrawn).toHaveLength(1);
     expect(withdrawn[0]!.fun.value).toBe(spend + ALLOWANCE_STABLE);
@@ -1974,7 +1986,7 @@ describe("tickOnce on the stable pool tier", () => {
       LOCAL_STABLE + pricedAfterSpend(DELIVERY_QUOTED, reserve, deposit),
     );
     // Priced on the spend instead, the allowance would come out lower.
-    const spend = deposit - DISPATCH_STABLE - MIN_BALANCE - allowance;
+    const spend = deposit - DISPATCH_STABLE - DISPATCH_MARGIN_STABLE - MIN_BALANCE - allowance;
     expect(allowance).toBeGreaterThan(
       withFeeMargin(LOCAL_STABLE + pricedAfterSpend(DELIVERY_QUOTED, reserve, spend)),
     );
@@ -2018,9 +2030,11 @@ describe("tickOnce on the stable pool tier", () => {
     expect(run.steps).toEqual(["swap", "done"]);
     const [first] = exchangesOf(world.state.txs[0]!.args);
     expect((first!.give.value as Fungible[])[0]!.fun.value).toBe(
-      STABLE_DEPOSIT + 1_000_000n - DISPATCH_STABLE - HELD_BACK_STABLE,
+      STABLE_DEPOSIT + 1_000_000n - DISPATCH_STABLE - DISPATCH_MARGIN_STABLE - HELD_BACK_STABLE,
     );
-    expect(world.state.stableAh).toBe(MIN_BALANCE + ALLOWANCE_STABLE - FEES_STABLE);
+    expect(world.state.stableAh).toBe(
+      MIN_BALANCE + ALLOWANCE_STABLE - FEES_STABLE + DISPATCH_MARGIN_STABLE,
+    );
     expect(world.state.underlyingPeople).toBeGreaterThan(SETTLE);
   });
 
@@ -2059,7 +2073,7 @@ describe("tickOnce on the stable pool tier", () => {
       world.state.priceBps = 10_600n; // moves past the headroom right after the gate was judged
       return quoted;
     };
-    await expect(drive(world, 1, state, STABLE_ROUTE)).rejects.toThrow(/below the target/);
+    await expect(drive(world, 1, state, STABLE_ROUTE)).rejects.toBeInstanceOf(FundingPriceError);
     expect(world.state.txs).toEqual([]);
     expect(world.state.stableAh).toBe(STABLE_DEPOSIT);
     expect(state).toMatchObject({ attempts: 0, xcmSubmitted: false });
@@ -2092,27 +2106,30 @@ describe("tickOnce on the stable pool tier", () => {
 
   it("prices the dispatch on the program it submits, and builds it again when the stand-in priced short", async () => {
     // The stand-in is shorter than the program and prices the dispatch 25 units short. The submit
-    // prices the program itself and keeps that much back.
-    const world = scriptedStableWorld({
-      dispatchOnProgram: DISPATCH_STABLE + 25n,
-      arrivalAfterReads: 1,
-    });
-    world.state.stableAh = STABLE_DEPOSIT;
+    // prices the program itself and keeps that much back, with its margin: the deposit carries a
+    // surplus, so the whole margin fits.
+    const priced = DISPATCH_STABLE + 25n;
+    const deposit = STABLE_DEPOSIT + 1_000n;
+    const world = scriptedStableWorld({ dispatchOnProgram: priced, arrivalAfterReads: 1 });
+    world.state.stableAh = deposit;
     const run = await drive(world, 4, freshTickState(), STABLE_ROUTE);
     expect(run.steps).toEqual(["swap", "done"]);
     const [tx] = world.state.txs;
     const withdrawn = (instruction(tx!.args, "WithdrawAsset") as Fungible[])[0]!.fun.value;
-    expect(withdrawn).toBe(STABLE_DEPOSIT - (DISPATCH_STABLE + 25n) - MIN_BALANCE);
-    // The charge matched what was kept: the burner keeps its min_balance and the unspent
-    // allowance.
-    expect(world.state.stableAh).toBe(MIN_BALANCE + ALLOWANCE_STABLE - FEES_STABLE);
+    expect(withdrawn).toBe(deposit - withFeeMargin(priced) - MIN_BALANCE);
+    // The charge matched the price: the burner keeps its min_balance, the unspent allowance and
+    // the fee's margin.
+    expect(world.state.stableAh).toBe(
+      MIN_BALANCE + ALLOWANCE_STABLE - FEES_STABLE + withFeeMargin(priced) - priced,
+    );
     expect(world.state.underlyingPeople).toBeGreaterThanOrEqual(SETTLE);
   });
 
   it("a charge above what was kept sweeps the remainder into the holding: the transfer names the CASH, and the refund revives the account", async () => {
     const unspent = ALLOWANCE_STABLE - FEES_STABLE;
+    const kept = withFeeMargin(DISPATCH_STABLE);
     const world = scriptedStableWorld({
-      dispatchAtSubmit: DISPATCH_STABLE + unspent - 2n,
+      dispatchAtSubmit: kept + unspent - 2n,
       arrivalAfterReads: 1,
     });
     world.state.stableAh = STABLE_DEPOSIT;
@@ -2132,7 +2149,7 @@ describe("tickOnce on the stable pool tier", () => {
 
     // Past what the refund can revive, the program fails at its last instruction and rolls back
     // whole. The charge is gone.
-    const charge = DISPATCH_STABLE + unspent + 1n;
+    const charge = kept + unspent + 1n;
     const over = scriptedStableWorld({ dispatchAtSubmit: charge });
     over.state.stableAh = STABLE_DEPOSIT;
     await expect(drive(over, 1, freshTickState(), STABLE_ROUTE)).rejects.toThrow(
@@ -2164,7 +2181,7 @@ describe("tickOnce on the stable pool tier", () => {
 
     // Two of one answer, then another: the count starts over, and a landed program clears it.
     const mixed = scriptedStableWorld({ stableAtSubmitBps: 10_600n, arrivalAfterReads: 1 });
-    const charge = DISPATCH_STABLE + ALLOWANCE_STABLE - FEES_STABLE + 1n;
+    const charge = withFeeMargin(DISPATCH_STABLE) + ALLOWANCE_STABLE - FEES_STABLE + 1n;
     mixed.state.stableAh = STABLE_DEPOSIT + 3n * DISPATCH_STABLE + charge;
     const fresh = freshTickState();
     for (let n = 0; n < 2; n += 1) {
@@ -2224,6 +2241,9 @@ describe("tickOnce on the stable pool tier", () => {
 // The dotUSD tier: the same target from a dotUSD deposit, the underlying itself, every fee in it.
 const DOTUSD_ROUTE: ConversionRoute = { tier: "dotusd" };
 const DISPATCH_DOTUSD = 4_000n;
+/** The margin kept out of the send for the dispatch fee, left on the burner by a charge at the
+ *  price. */
+const DISPATCH_MARGIN_DOTUSD = withFeeMargin(DISPATCH_DOTUSD) - DISPATCH_DOTUSD;
 const LOCAL_DOTUSD = 90n;
 const DELIVERY_DOTUSD = 10n;
 const FEES_DOTUSD = LOCAL_DOTUSD + DELIVERY_DOTUSD;
@@ -2399,8 +2419,11 @@ describe("tickOnce on the dotUSD tier", () => {
     expect(run.steps).toEqual(["swap", "await-arrival", "done"]);
     expect(run.state).toMatchObject({ attempts: 1, xcmSubmitted: true });
     expect(world.state.underlyingPeople).toBeGreaterThanOrEqual(SETTLE);
-    // The burner keeps the min_balance and the unspent tenth of the fee allowance.
-    expect(world.state.underlyingAh).toBe(MIN_BALANCE_DOTUSD + ALLOWANCE_DOTUSD - FEES_DOTUSD);
+    // The burner keeps the min_balance, the unspent tenth of the fee allowance and the margin the
+    // dispatch fee did not need.
+    expect(world.state.underlyingAh).toBe(
+      MIN_BALANCE_DOTUSD + ALLOWANCE_DOTUSD - FEES_DOTUSD + DISPATCH_MARGIN_DOTUSD,
+    );
 
     const [tx] = world.state.txs;
     const args = tx!.args;
@@ -2411,9 +2434,9 @@ describe("tickOnce on the dotUSD tier", () => {
       "RefundSurplus",
       "DepositAsset",
     ]);
-    // Everything the dispatch fee and the held-back part leave is sent, the cushion included.
-    const send = DOTUSD_DEPOSIT - DISPATCH_DOTUSD - HELD_BACK_DOTUSD;
-    expect(send).toBeGreaterThan(BUY);
+    // Everything the dispatch fee with its margin and the held-back part leave is sent: the target.
+    const send = DOTUSD_DEPOSIT - DISPATCH_DOTUSD - DISPATCH_MARGIN_DOTUSD - HELD_BACK_DOTUSD;
+    expect(send).toBe(BUY);
     expect((instruction(args, "WithdrawAsset") as Fungible[])[0]!.fun.value).toBe(
       send + ALLOWANCE_DOTUSD,
     );
@@ -2736,6 +2759,21 @@ describe("the submit, and the arrival on People", () => {
     world.people.finalize();
     await expect(drive(world, 1, state)).rejects.toBeInstanceOf(FundingShortfallError);
     expect(held.txs).toEqual(["swap"]);
+  });
+
+  it("sends, reports and records nothing of a submit the run no longer allows", async () => {
+    const world = funded();
+    const state = freshTickState();
+    const facts: string[] = [];
+    await expect(
+      drive(world, 1, state, POOL, undefined, {
+        maySubmit: () => false,
+        onConversion: (fact) => facts.push(fact.type),
+      }),
+    ).rejects.toThrow(/funding program not sent: the run was stopped during the tick/);
+    expect(world.state.txs).toHaveLength(0);
+    expect(facts).toEqual([]);
+    expect(state).toMatchObject({ attempts: 0, nonceAtSubmit: null });
   });
 
   it("records the nonce and the People balance before the submit leaves, and keeps them with the block it landed in", async () => {
@@ -3437,11 +3475,25 @@ describe("psmDepositNeeded", () => {
         MIN_BALANCE +
         withFeeMargin(DISPATCH_USDT + 4_000n + 250n),
     );
-    // The mint is never short of the target: what the cushion leaves after the fees are actually
-    // charged is minted too, so the buyer is over-served rather than left waiting.
+    // The mint is never short of the target, the dispatch fee's margin kept out of it too.
     expect(
-      psmMintOut(needed - DISPATCH_USDT - fees.heldBackExternal, ROUTE.feeRate),
+      psmMintOut(needed - withFeeMargin(DISPATCH_USDT) - fees.heldBackExternal, ROUTE.feeRate),
     ).toBeGreaterThanOrEqual(BUY);
+  });
+});
+
+describe("leftToConvert", () => {
+  const PRICED = 1_207n;
+  const HELD = 70_000n;
+  // What the deposit holds over the target, the held-back part and the priced fee, and what then
+  // stays out of the conversion for the fee.
+  it.each<[string, bigint, bigint]>([
+    ["keeps the whole margin when the rest covers the target", 500n, withFeeMargin(PRICED)],
+    ["keeps what a tight deposit holds over the target", 50n, PRICED + 50n],
+    ["never keeps less than the priced fee", -50n, PRICED],
+  ])("%s", (_name, spare, kept) => {
+    const deposit = BUY + HELD + PRICED + spare;
+    expect(deposit - HELD - leftToConvert(deposit, PRICED, HELD, BUY)).toBe(kept);
   });
 });
 
@@ -3549,6 +3601,15 @@ describe("quoteNativeInMax", () => {
       },
     } as never;
     await expect(quoteNativeInMax(dry, pool, BUY, 2)).rejects.toThrow(/insufficient liquidity/);
+  });
+});
+
+describe("directSlippagePct", () => {
+  it.each<[string, ConversionRoute, number]>([
+    ["native pool", POOL, 1],
+    ["stable pool", STABLE_ROUTE, 0.5],
+  ])("%s route", (_name, route, pct) => {
+    expect(directSlippagePct(route)).toBe(pct);
   });
 });
 
@@ -3683,7 +3744,7 @@ describe("the headroom survives a price move", () => {
       world.state.priceBps = 10_600n; // moves past the headroom right after the gate was judged
       return quoted;
     };
-    await expect(drive(world, 1, state)).rejects.toThrow(/below the target/);
+    await expect(drive(world, 1, state)).rejects.toBeInstanceOf(FundingPriceError);
     expect(world.state.txs).toEqual([]);
     expect(world.state.nativeAh).toBe(ASK + KEEP); // nothing spent
     expect(state).toMatchObject({ attempts: 0, xcmSubmitted: false });
@@ -3981,19 +4042,20 @@ describe("describeDispatchError", () => {
 });
 
 describe("createManualRail", () => {
-  it("quotes identity (with decimal ceil-normalization) and hands out the ephemeral itself", async () => {
+  it("quotes the target in the token's units, rounded up to two decimals, and hands out the ephemeral itself", async () => {
     const rail = createManualRail({ now: () => 1_000, depositExpiryMs: 500 });
     const quote = await rail.getQuote({
       sourceId: "dot-assethub",
-      target: { amount: 5_000_000n, decimals: 6 }, // 5 whole at 6-dec -> 5e10 at 10-dec
+      target: { amount: 5_001_001n, decimals: 6 }, // 5.001001 at 6-dec -> 50_010_010_000 at 10-dec
     });
-    expect(quote.source.amount).toBe(50_000_000_000n);
-    expect(quote.source.formatted).toBe("5");
+    expect(quote.source.amount).toBe(50_100_000_000n);
+    expect(quote.source.formatted).toBe("5.01");
 
     const channel = await rail.requestDepositAddress({
       quote,
       destAddress: "5EphemeralOnAssetHub",
     });
+    expect(channel.deposit).toMatchObject({ amount: 50_100_000_000n, formatted: "5.01" });
     expect(channel.deposit.address).toBe("5EphemeralOnAssetHub");
     expect(channel.deposit.expiresAt).toBe(1_500);
     expect((await rail.getStatus("manual")).status).toBe("waiting");
@@ -4008,7 +4070,7 @@ describe("createManualRail", () => {
     });
     expect(quote.source).toEqual({
       amount: 5_000_000n,
-      formatted: "5",
+      formatted: "5.00",
       assetSymbol: "USDT",
       decimals: 6,
     });

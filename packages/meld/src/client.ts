@@ -84,7 +84,7 @@ export interface MeldSessionResult {
   readonly externalSessionId: string;
   /** The provider-hosted pay page where card or bank details are captured. */
   readonly widgetUrl: string;
-  /** Meld's own hosted widget for this session, when returned. The app prefers it for the embed. */
+  /** Meld's own hosted widget for this session, when returned. The app opens it in preference. */
   readonly meldWidgetUrl?: string;
   /**
    * When this session stops being payable, in epoch ms. Absent when the rail published no expiry.
@@ -146,6 +146,9 @@ export interface MeldStatusResult {
   readonly serviceProviderWidgetUrl?: string;
   readonly widgetUrl?: string;
   readonly expiresAt?: number;
+  /** When the provider sent the buyer back to the adapter's return page, epoch ms. Says nothing
+   *  about whether a payment was made. */
+  readonly buyerReturnedAt?: number;
   /** The terms the request was opened with. Reported for every row, live or concluded. */
   readonly walletAddress?: string;
   readonly fiat?: string;
@@ -179,6 +182,8 @@ export type MeldCancelResult =
   | { readonly outcome: "cancelled"; readonly cancelledAt?: number }
   /** A payment is already on its way, or the request has concluded, so it cannot be cancelled. */
   | { readonly outcome: "not-cancellable" }
+  /** The adapter could not ask the provider about a payment, so it withdrew nothing. */
+  | { readonly outcome: "unconfirmed" }
   /** The adapter does not know this request (unknown id, or it belongs to another caller). */
   | { readonly outcome: "not-found" };
 
@@ -206,7 +211,7 @@ export interface MeldEndpointConfig {
   baseUrl: string;
   /** Idempotency key per session create. Defaults to a key derived from the purchase intent. */
   idempotencyKey?: () => string;
-  /** Where the embedded widget lands the buyer on completion; forwarded to Meld's redirectUrl. */
+  /** Where the provider sends the buyer on completion; forwarded to Meld's redirectUrl. */
   redirectUrl?: string;
   /** Proves the caller: `devAdapterFetch` or `personhoodAdapterFetch`. Defaults to global fetch. */
   fetchImpl?: typeof fetch;
@@ -423,7 +428,7 @@ function toQuoteEntries(raw: Record<string, unknown>[]): MeldQuoteEntry[] {
     }));
 }
 
-/** `value` when it is an `https:` URL, the only kind a widget frame may load. */
+/** `value` when it is an `https:` URL, the only kind the app opens. */
 export function httpsUrl(value: unknown): string | undefined {
   if (typeof value !== "string") return undefined;
   try {
@@ -568,6 +573,9 @@ export function createMeldClient(config: MeldEndpointConfig): MeldClientLike & M
       ...(serviceProviderWidgetUrl !== undefined ? { serviceProviderWidgetUrl } : {}),
       ...(widgetUrl !== undefined ? { widgetUrl } : {}),
       ...(typeof funding.expiresAt === "number" ? { expiresAt: funding.expiresAt } : {}),
+      ...(typeof funding.buyerReturnedAt === "number"
+        ? { buyerReturnedAt: funding.buyerReturnedAt }
+        : {}),
       // The terms the row was opened with. Reported for concluded rows too.
       ...(funding.walletAddress != null ? { walletAddress: String(funding.walletAddress) } : {}),
       ...(funding.fiat != null ? { fiat: String(funding.fiat) } : {}),
@@ -857,6 +865,8 @@ export function createMeldClient(config: MeldEndpointConfig): MeldClientLike & M
           err.code === "REQUEST_NOT_CANCELLABLE"
         )
           return { outcome: "not-cancellable" };
+        if (err instanceof AdapterRefusal && err.tag === "ProviderTimeout")
+          return { outcome: "unconfirmed" };
         // The adapter has no such request (unknown id, or another caller's). Nothing to withdraw.
         if (err instanceof AdapterRefusal && err.status === 404) return { outcome: "not-found" };
         throw err;

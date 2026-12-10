@@ -216,6 +216,14 @@ export async function fetchSupportedCountries(
   }
 }
 
+/** A quote asked of a corridor the adapter did not answer for. */
+export class CatalogUnread extends Error {
+  constructor() {
+    super("The adapter's catalog could not be read.");
+    this.name = "CatalogUnread";
+  }
+}
+
 /**
  * The methods and limits a country's corridor offers. Cached per country for ten minutes while
  * every method is up. Returns

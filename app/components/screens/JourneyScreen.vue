@@ -6,7 +6,7 @@ import { RefreshCcw, X } from "lucide-vue-next";
 import { useFundingProgressClock } from "../../composables/useFundingProgressClock";
 import { useJourneyQuote } from "../../composables/useJourneyQuote";
 import { SUCCESS_ICON_DELAY_MS, useJourneySuccess } from "../../composables/useJourneySuccess";
-import { headerAmount, isExpiredEnding } from "../../funding/journey-endings";
+import { claimRevision, headerAmount, isExpiredEnding } from "../../funding/journey-endings";
 import {
   failureDetailRows,
   journeyMoneyRows,
@@ -15,6 +15,7 @@ import {
 } from "../../funding/quote-rows";
 import { creditedAmountOf } from "../../funding/requests/views";
 import { CLOSE, type FailureAction } from "../../funding/timeline/failure";
+import { pricePrompt, type PriceAction } from "../../funding/timeline/price";
 import {
   recoveryPrompt,
   type PurseWord,
@@ -25,13 +26,13 @@ import { TOP_UP_TIMELINE } from "../../funding/timeline/top-up-spec";
 import type { FundingTopUp } from "../../funding/top-ups";
 import { useRequestsStore } from "../../stores/requests";
 import { useSessionStore } from "../../stores/session";
-import { cashAmount, fmtCash, toCashBase } from "../../utils/cash";
 import { currencyConfig } from "../../funding/config";
 import { fmtFiat, isMoneyAmount } from "../../utils/money";
 import { formatWhenShort, shortRef } from "../../utils/journey";
 import FundingTimeline from "../funding/timeline/FundingTimeline.vue";
 import TimelineBand from "../funding/timeline/TimelineBand.vue";
 import CashAmount from "../ui/CashAmount.vue";
+import CashText from "../ui/CashText.vue";
 import DetailRows, { type DetailRow } from "../ui/DetailRows.vue";
 import PillButton from "../ui/PillButton.vue";
 import TransactionIcon from "../ui/TransactionIcon.vue";
@@ -143,22 +144,24 @@ const quotedAmount = computed(() => session.amountHuman || (props.topUp?.amount 
  * knows the real figure, and it knows it before the journey ends — so the screen corrects itself
  * while the buyer is still watching, rather than surprising them at the end.
  *
- * The bank rail only. A card is priced and bought minutes apart, and `claimedBase` is a whole
+ * A crypto top-up reads what its claim is registered for until the claim is final.
+ *
+ * Never the card rail. A card is priced and bought minutes apart, and `claimedBase` is a whole
  * burner sweep rather than the typed figure, so a card's claim differs by rounding rather than by
  * a rate — news the buyer cannot act on, under a sentence about money being on its way.
  */
-const revisedAmount = computed<string | null>(() => {
-  if (!bank.value) return null;
-  const claimed = requests.claimedBase;
-  const quoted = toCashBase(quotedAmount.value);
-  if (claimed === null || quoted === null || claimed === quoted) return null;
-  return fmtCash(claimed);
-});
+const revision = computed(() =>
+  claimRevision(
+    route.value,
+    quotedAmount.value,
+    requests.claimedBase ?? (crypto.value ? requests.registeredBase : null),
+  ),
+);
 
 const amounts = computed(() => ({
   asked: quotedAmount.value,
   credited: creditedAmount.value,
-  revised: revisedAmount.value,
+  revised: revision.value?.amount,
 }));
 /** The header until the success screen shows; the success motion turns it into `successAmount`. */
 const pendingAmount = computed(() =>
@@ -281,6 +284,8 @@ const failureAction = computed<FailureAction | null>(() => {
     (action.kind === "get-back" && action.from === "deposit-account");
   return needsRequest && requests.foregroundRecord === null ? CLOSE : action;
 });
+/** The other way on from a failure, offered under Try again. */
+const failureFallback = computed(() => timeline.value?.failure?.fallback);
 
 /** The band's word on a top-up in recovery, read with the purse: the timeline's own prompt knows
  *  the record alone, and what the purse holds decides which way to the fee is offered. */
@@ -289,10 +294,22 @@ const recovery = computed(() => {
   const prompt = timeline.value?.recovery;
   return record === null || prompt === undefined ? prompt : recoveryPrompt(record, props.purse);
 });
-/** The ways to pay a trapped top-up's claim fee, the main one first. Both act on the request on
- *  screen, so a journey opened from history offers none. */
-const recoveryActions = computed<readonly RecoveryAction[]>(() =>
-  requests.foregroundRecord === null ? [] : (recovery.value?.actions ?? []),
+/** The band's word once a direct deposit's wait on the price is the buyer's to decide, read with
+ *  what the deposit buys now: the timeline marks the wait, and the session prices the deposit. */
+const priceMoved = computed(() => {
+  const record = requests.foregroundRecord;
+  return record === null || timeline.value?.priceWait !== "choosing"
+    ? undefined
+    : pricePrompt(record, session.heldDeposit);
+});
+/** What the band asks of the buyer. A top-up in recovery is past its wait on the price. */
+const bandPrompt = computed(() => recovery.value ?? priceMoved.value);
+type PromptAction = RecoveryAction | PriceAction;
+/** What the prompt offers, the main one first: the ways to pay a trapped top-up's claim fee, or
+ *  the ways on from a deposit the price no longer covers. All act on the request on screen, so a
+ *  journey opened from history offers none. */
+const promptActions = computed<readonly PromptAction[]>(() =>
+  requests.foregroundRecord === null ? [] : (bandPrompt.value?.actions ?? []),
 );
 const recoveryLabel = (action: RecoveryAction): string =>
   action.kind === "send-deposit"
@@ -300,17 +317,26 @@ const recoveryLabel = (action: RecoveryAction): string =>
     : action.retry
       ? "Try again"
       : "Pay fee";
+function promptLabel(action: PromptAction): string {
+  if (action.kind === "continue") {
+    return session.acceptingMismatch ? "Continuing…" : `Continue with ${action.cash}`;
+  }
+  return action.kind === "get-back" ? `Get your ${action.source} back` : recoveryLabel(action);
+}
 function recover(action: RecoveryAction) {
   if (action.kind === "from-balance") emit("recoverFromBalance");
   else emit("recoverDeposit");
 }
-
-/** Explains a header amount that moved off the quote. */
-const rateChangeNotice = computed(() =>
-  revisedAmount.value
-    ? `Rates changed while your money was on its way. You'll get ${cashAmount(revisedAmount.value)} instead of ${cashAmount(quotedAmount.value)}`
-    : null,
-);
+/** Opens the guide to the deposit's key. A top-up that still waits on the price is stopped first:
+ *  the guide opens only once the worker has let the deposit go. */
+async function getBack() {
+  if (priceMoved.value === undefined || (await session.stopPriceWait())) emit("recover");
+}
+function act(action: PromptAction) {
+  if (action.kind === "continue") void session.acceptDepositMismatch();
+  else if (action.kind === "get-back") void getBack();
+  else recover(action);
+}
 
 /** The band's text: the failure, then the rate-change notice, which explains the header's new
  *  amount, then the timeline's own message. A failure the timeline does not word is the store's. */
@@ -318,11 +344,14 @@ const timelineMessage = computed(() => {
   if (timeline.value?.failure) return timeline.value.failure.text;
   if (heroFailed.value) return requests.fundingError;
   return (
-    rateChangeNotice.value ?? recovery.value?.message.text ?? timeline.value?.message?.text ?? null
+    revision.value?.notice ??
+    bandPrompt.value?.message.text ??
+    timeline.value?.message?.text ??
+    null
   );
 });
 const timelineDetail = computed(() =>
-  heroFailed.value ? null : (recovery.value?.detail ?? timeline.value?.detail ?? null),
+  heroFailed.value ? null : (bandPrompt.value?.detail ?? timeline.value?.detail ?? null),
 );
 const { success, successShown, successPlaying, drawn, band } = useJourneySuccess({
   succeeded: finished,
@@ -412,16 +441,20 @@ const { success, successShown, successPlaying, drawn, band } = useJourneySuccess
       <DetailRows v-if="endedRows.length" :rows="endedRows" @fees="emit('fees')" />
       <CopiedPill v-if="endedRows.length" />
 
-      <!-- The ways to pay the claim's fee while the Cash is in People's trap, the main one first,
-           the other way quiet under it. -->
-      <div v-if="recoveryActions.length > 0" class="mt-auto flex flex-col gap-2">
+      <!-- What the band's prompt offers, the main one first, the other way quiet under it. Above
+           them, why the last one pressed did not go through. -->
+      <div v-if="promptActions.length > 0" class="mt-auto flex flex-col gap-2">
+        <p v-if="priceMoved && session.mismatchError" class="text-center text-body-m text-fg-error">
+          {{ session.mismatchError }}
+        </p>
         <PillButton
-          v-for="(action, index) in recoveryActions"
+          v-for="(action, index) in promptActions"
           :key="action.kind"
           :variant="index === 0 ? 'primary' : 'ghost'"
-          @click="recover(action)"
+          :disabled="session.acceptingMismatch || session.stoppingPriceWait"
+          @click="act(action)"
         >
-          {{ recoveryLabel(action) }}
+          <CashText :text="promptLabel(action)" />
         </PillButton>
       </div>
 
@@ -433,13 +466,12 @@ const { success, successShown, successPlaying, drawn, band } = useJourneySuccess
       >
         Get your {{ failureAction.source }} back
       </PillButton>
-      <PillButton
-        v-else-if="failureAction?.kind === 'try-again'"
-        class="mt-auto"
-        @click="session.retry()"
-      >
-        Try again
-      </PillButton>
+      <div v-else-if="failureAction?.kind === 'try-again'" class="mt-auto flex flex-col gap-2">
+        <PillButton @click="session.retry()">Try again</PillButton>
+        <PillButton v-if="failureFallback" variant="ghost" @click="act(failureFallback)">
+          <CashText :text="promptLabel(failureFallback)" />
+        </PillButton>
+      </div>
       <PillButton
         v-else-if="failureAction?.kind === 'start-over'"
         class="mt-auto"
