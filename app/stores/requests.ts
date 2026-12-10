@@ -15,6 +15,14 @@ import {
   type MeldStatusResult,
 } from "@getsome/meld";
 import { depositWindowFor } from "../funding/config";
+import {
+  finishedTopUps,
+  flaggedTokenReads,
+  FOUND_CHECK_MS,
+  heldTokens,
+  ownTokenReads,
+  type HeldToken,
+} from "../funding/requests/found-deposits";
 import { migrateRecord } from "../funding/requests/migrate";
 import { requestChanged } from "../funding/requests/telemetry";
 import { reasonOf, reportFailure, setTelemetryTag } from "~~/lib/telemetry";
@@ -84,6 +92,7 @@ import { paymentIdFor, recoveryPaymentIdFor } from "../funding/requests/payment-
 import { reduce } from "../funding/requests/reducer";
 import {
   createMemoryKeyedStorage,
+  FOUND_CHECK_KEY,
   getRecordStorage,
   PROBED_KEY,
   readMirrorSync,
@@ -226,6 +235,13 @@ function parseProbed(raw: string | null): ProbedBySource {
 
 const serializeProbed = (sources: ProbedBySource): string =>
   JSON.stringify({ schema: 1, ...sources });
+
+/** `getsome:found-check` holds the time of the last read that completed; anything else reads as
+ *  never. */
+function parseFoundCheck(raw: string | null): number {
+  const at = raw === null ? 0 : Number(raw);
+  return Number.isFinite(at) ? at : 0;
+}
 
 /** The status kinds whose arrival is written to the host before `observe` resolves. */
 const CRITICAL_KINDS = new Set<RequestRecord["status"]["kind"]>([
@@ -3061,6 +3077,61 @@ export const useRequestsStore = defineStore("requests", () => {
     }
   }
 
+  /** Reconcile's daily step, hosted only, on boot and return: every finished top-up's account on
+   *  Asset Hub is read for money sent to it since. Round one is two requests for all of them:
+   *  each account's record, and its holding of the stable its top-up was paid in. Round two is
+   *  one more, every stable on the accounts round one flagged. Returns what the accounts hold, or
+   *  null when nothing was read. A read that fails or does not answer leaves
+   *  `getsome:found-check` as it was, so the next boot or return reads again. */
+  async function readFinishedTopUps(reason: string, now: number): Promise<HeldToken[] | null> {
+    if (sandboxed.value) return null;
+    if (!isHosted()) return null;
+    if (reason !== "boot" && reason !== "visible") return null;
+    const checked = finishedTopUps(records.value);
+    if (checked.length === 0) return null;
+    const store = await getRecordStorage();
+    if (now - parseFoundCheck(await store.read(FOUND_CHECK_KEY)) < FOUND_CHECK_MS) return null;
+    const { readAccountsOnAh, readAssetBalancesOnAh } = await import("~~/lib/coinage-live");
+
+    const ownReads = ownTokenReads(checked);
+    const roundOne = await bounded("finished top-ups read", PROBE_BOUND_MS, () =>
+      Promise.all([
+        readAccountsOnAh(checked.map(({ address }) => address)),
+        readAssetBalancesOnAh(ownReads),
+      ]),
+    );
+    if (!roundOne.ok) {
+      devLog("requests", roundOne.reason, undefined, "warn");
+      return null;
+    }
+    const [accounts, ownAmounts] = roundOne.value;
+    const flaggedReads = flaggedTokenReads(checked, accounts, ownReads, ownAmounts);
+    const roundTwo = await bounded("flagged top-ups read", PROBE_BOUND_MS, () =>
+      readAssetBalancesOnAh(flaggedReads),
+    );
+    if (!roundTwo.ok) {
+      devLog("requests", roundTwo.reason, undefined, "warn");
+      return null;
+    }
+    const held = heldTokens(
+      checked,
+      accounts,
+      [...ownReads, ...flaggedReads],
+      [...ownAmounts, ...roundTwo.value],
+    );
+    devLog(
+      "requests",
+      `finished top-ups read: ${checked.length} accounts, ${held.length} token balances`,
+      held.map(({ ref, token, amount }) => `${requestRefKey(ref)} ${amount} ${token}`),
+    );
+    try {
+      await store.write(FOUND_CHECK_KEY, String(now));
+    } catch (e) {
+      devLog("requests", `found check write failed: ${messageOf(e)}`, undefined, "warn");
+    }
+    return held;
+  }
+
   /** Reconcile step 6: the worker is handed every open request it lost, off screen only. The
    *  pass waits for the worker's heartbeat once, up to `WORKER_READY_MS`, and skips every send
    *  when it never comes. A job it has no record of, or one that gave up a deposit now back,
@@ -3561,6 +3632,18 @@ export const useRequestsStore = defineStore("requests", () => {
     }
     syncJobPoll();
     syncTick();
+
+    // Last, so that no other step waits on the day's read.
+    try {
+      await readFinishedTopUps(reason, now);
+    } catch (e) {
+      devLog(
+        "requests",
+        `reconcile (${reason}): finished top-ups step failed: ${messageOf(e)}`,
+        undefined,
+        "warn",
+      );
+    }
   }
 
   /** Demo builds only, once per session: every poll and watch stops, memory is emptied, the

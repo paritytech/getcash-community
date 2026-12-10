@@ -16,6 +16,8 @@ export const WITHDRAW_JOBS_KEY = "getsome.withdraw.jobs";
 export const MIRROR_KEY = "getsome:mirror:v2";
 /** Storage key for the trade numbers whose burners were probed and found empty. */
 export const PROBED_KEY = "getsome:probed";
+/** Storage key for when the finished top-ups' accounts were last read. */
+export const FOUND_CHECK_KEY = "getsome:found-check";
 /** A record's storage key. Source-qualified when the ref carries a source id, bare otherwise. */
 export const requestKey = (ref: RequestRef) =>
   ref.sourceId ? `getsome:request:${ref.sourceId}:${ref.tradeN}` : `getsome:request:${ref.tradeN}`;

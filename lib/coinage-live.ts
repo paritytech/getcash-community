@@ -101,6 +101,44 @@ export async function probeTradeBurner(
   return { address, free: await readDepositOnAh(api, route, address) };
 }
 
+/** What Asset Hub's account record says of an address: its free native balance, and the two
+ *  reference counts a token held on it raises. A closed account reads as zeros. */
+export interface AccountOnAh {
+  free: bigint;
+  sufficients: number;
+  consumers: number;
+}
+
+/** The account record of each address on Asset Hub at the best block, in the order asked and in
+ *  one request. */
+export async function readAccountsOnAh(addresses: readonly string[]): Promise<AccountOnAh[]> {
+  if (addresses.length === 0) return [];
+  const api = (await connectChain(ASSET_HUB)).getTypedApi(paseo_next_v2);
+  const accounts = await api.query.System.Account.getValues(
+    addresses.map((address) => [address]),
+    { at: "best" },
+  );
+  return accounts.map((account) => ({
+    free: account?.data?.free ?? 0n,
+    sufficients: account?.sufficients ?? 0,
+    consumers: account?.consumers ?? 0,
+  }));
+}
+
+/** Each address's holding of a pallet-assets id on Asset Hub at the best block, in the order
+ *  asked and in one request. */
+export async function readAssetBalancesOnAh(
+  holdings: readonly { assetId: number; address: string }[],
+): Promise<bigint[]> {
+  if (holdings.length === 0) return [];
+  const api = (await connectChain(ASSET_HUB)).getTypedApi(paseo_next_v2);
+  const held = await api.query.Assets.Account.getValues(
+    holdings.map(({ assetId, address }) => [assetId, address]),
+    { at: "best" },
+  );
+  return held.map((holding) => holding?.balance ?? 0n);
+}
+
 /** Runs `watch` at the best and at the finalized block; the returned function ends both. */
 function atBestAndFinalized(watch: (at: Finality) => () => void): () => void {
   const unsubscribes = (["best", "finalized"] as const).map(watch);

@@ -4,7 +4,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createPinia, setActivePinia } from "pinia";
 import { nextTick } from "vue";
-import type { FlowState } from "@getsome/core";
+import { TOKENS, type FlowState } from "@getsome/core";
 import { migrateRecord } from "../app/funding/requests/migrate";
 import {
   DEPOSIT_WATCH_RETRY_MAX_MS,
@@ -19,6 +19,7 @@ import {
 } from "../app/funding/requests/model";
 import {
   createMemoryKeyedStorage,
+  FOUND_CHECK_KEY,
   PROBED_KEY,
   REQUEST_INDEX_KEY,
   requestKey,
@@ -35,12 +36,14 @@ import {
   requestRefOf,
   type RequestRef,
 } from "../app/utils/request-index";
+import type { AccountOnAh } from "../lib/coinage-live";
 import { evictChains } from "../lib/host-chain";
 import {
   awaitingDepositCryptoRecord,
   cancelledCryptoRecord,
   FIXTURE_NOW,
   fixtureWorkerJobs,
+  settledCardRecord,
   type WorkerJobRecord,
 } from "./fixtures/requests";
 
@@ -72,6 +75,14 @@ const { chain, worker, manager, lostRequestHandoff, log } = vi.hoisted(() => {
     counters: new Map<string, number>(),
     slots: new Map<string, FlowState>(),
     address: addressOf,
+    /** What an account's record answers, by address. Absent means closed. */
+    accounts: new Map<string, AccountOnAh>(),
+    /** The pallet-assets holdings, keyed `<assetId>:<address>`. Absent means none. */
+    holdings: new Map<string, bigint>(),
+    /** Every batched read, in order, as the keys it asked for. */
+    batches: [] as string[][],
+    /** Every batched read throws this, until the test clears it. */
+    batchError: null as Error | null,
   };
   /** Burner subscriptions and chain-client evictions, all or Asset Hub's alone, in order. */
   const log: ("subscribe" | "evict" | "evict asset-hub")[] = [];
@@ -154,6 +165,19 @@ vi.mock("../lib/coinage-live", () => ({
     return { address: chain.address(key), slot: chain.slots.get(key) ?? null };
   },
   lostRequestHandoff,
+  readAccountsOnAh: async (addresses: readonly string[]) => {
+    chain.batches.push([...addresses]);
+    if (chain.batchError !== null) throw chain.batchError;
+    return addresses.map(
+      (address) => chain.accounts.get(address) ?? { free: 0n, sufficients: 0, consumers: 0 },
+    );
+  },
+  readAssetBalancesOnAh: async (holdings: readonly { assetId: number; address: string }[]) => {
+    const keys = holdings.map(({ assetId, address }) => `${assetId}:${address}`);
+    if (keys.length > 0) chain.batches.push(keys);
+    if (chain.batchError !== null) throw chain.batchError;
+    return keys.map((key) => chain.holdings.get(key) ?? 0n);
+  },
   ensureChainSubmitGrant: async () => {},
   chooseHostedRoute: async () => ({ tier: "pool" }),
   createHostedCoinageWorld: async () => {
@@ -308,6 +332,10 @@ describe("requests store: the chain step", () => {
     chain.subscribeError = null;
     chain.counters.clear();
     chain.slots.clear();
+    chain.accounts.clear();
+    chain.holdings.clear();
+    chain.batches.length = 0;
+    chain.batchError = null;
     worker.available = true;
     worker.calls.length = 0;
     log.length = 0;
@@ -577,6 +605,70 @@ describe("requests store: the chain step", () => {
         payload: expect.objectContaining({ sessionId: "dot-assethub:2", ...PSM }),
       },
     ]);
+  });
+
+  describe("finished top-ups' accounts", () => {
+    const USDT = TOKENS.USDT.assetHubId;
+    const everyStable = (address: string) =>
+      [TOKENS.DOTUSD, TOKENS.USDT, TOKENS.USDC].map((token) => `${token.assetHubId}:${address}`);
+
+    /** A top-up paid in the native and one paid in USDT, both settled. */
+    async function settleTwo(requests: ReturnType<typeof useRequestsStore>): Promise<void> {
+      const native = { ...settledCardRecord, sourceId: "dot-assethub", depositAddress: "native" };
+      const stable = { ...settledCardRecord, sourceId: "usdt-assethub", depositAddress: "stable" };
+      await requests.create(refOf(native), migrated(native));
+      await requests.create(refOf(stable), {
+        ...migrated(stable),
+        conversion: { tier: "psm", external: "USDT", feeRate: 0 },
+      });
+    }
+
+    it("are read once a day on boot or return: all in one round, the flagged in a second", async () => {
+      const requests = useRequestsStore();
+      let now = FIXTURE_NOW;
+      setRequestsClock(() => now);
+      await settleTwo(requests);
+      // The stable account holds what its top-up left; the native one holds a token it never had.
+      chain.accounts.set("stable", { free: 0n, sufficients: 1, consumers: 0 });
+      chain.holdings.set(`${USDT}:stable`, 12_000n);
+      chain.accounts.set("native", { free: 0n, sufficients: 1, consumers: 0 });
+
+      await requests.reconcile("refresh");
+      expect(chain.batches).toEqual([]);
+
+      await requests.reconcile("boot");
+      expect(chain.batches).toEqual([
+        ["native", "stable"],
+        [`${USDT}:stable`],
+        everyStable("native"),
+      ]);
+      expect(await host.read(FOUND_CHECK_KEY)).toBe(String(FIXTURE_NOW));
+
+      chain.batches.length = 0;
+      now = FIXTURE_NOW + DAY - 1;
+      await requests.reconcile("visible");
+      expect(chain.batches).toEqual([]);
+
+      now = FIXTURE_NOW + DAY;
+      await requests.reconcile("visible");
+      expect(chain.batches).toHaveLength(3);
+      expect(await host.read(FOUND_CHECK_KEY)).toBe(String(now));
+    });
+
+    it("are read again on the next return after a read that failed", async () => {
+      const requests = useRequestsStore();
+      await settleTwo(requests);
+      chain.batchError = new Error("asset hub unreachable");
+
+      await requests.reconcile("boot");
+      expect(await host.read(FOUND_CHECK_KEY)).toBeNull();
+
+      chain.batchError = null;
+      chain.batches.length = 0;
+      await requests.reconcile("visible");
+      expect(chain.batches).toEqual([["native", "stable"], [`${USDT}:stable`]]);
+      expect(await host.read(FOUND_CHECK_KEY)).toBe(String(FIXTURE_NOW));
+    });
   });
 
   it("the deposit watch reports best and finalized reads, and ends once the deposit is final", async () => {
