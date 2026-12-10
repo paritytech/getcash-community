@@ -8,7 +8,7 @@ export type RefundAccount = {
   key: PrivateKeyAccount;
   // The lowercase address is already an account inside NEAR Intents (an implicit account, no registration). A refund with
   // `refundType: INTENTS` lands there with no fee and no gas on a foreign chain; moving it on takes an ERC-191 signature by
-  // this key, which never leaves the device. Not built in this POC.
+  // this key, which never leaves the device (intents.ts).
   intentsAccount: string;
 };
 

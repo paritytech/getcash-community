@@ -29,23 +29,27 @@ user (BTC, Tron, Solana, ...) --> 1Click deposit address --> swap on NEAR Intent
 | A simulated top-up against them | `pnpm near topup --seed <any> --from USDT@tron --amount 150` |
 | Against the local Snowbridge stack | `pnpm near:stack` with the Docker demo up (see below) |
 | A dry quote into a forwarder | `pnpm near quote --from SOL@sol --amount 2 --seed <seed> --factory <factory>` |
+| What the device's Intents account holds | `pnpm near balance --seed <seed> --from USDT@tron` |
+| A refund moved on into the forwarder | `pnpm near recover --seed <seed> --deposit-address <refunded swap>` (`--dry` prices it) |
 | The simulator as a service | `pnpm near:sim` with `.env.sim` (see `.env.sim.example`) |
 
-`pnpm near` commands: `tokens`, `quote`, `status`, `track`, `submit`, `deposit` (simulator only), `topup` (simulator
-only). Against anything but a local simulator (the real 1Click, or a relay in front of it) `quote` is dry unless `--live
---mainnet`. Quotes are checked against 1Click's key, or a local simulator's `/sim/key`.
+`pnpm near` commands: `tokens`, `quote`, `status`, `track`, `submit`, `balance`, `recover`, `deposit` (simulator only),
+`topup` (simulator only). Against anything but a local simulator (the real 1Click, or a relay in front of it) `quote` is dry
+unless `--live --mainnet`, and `recover` needs `--mainnet`. Quotes are checked against 1Click's key, or a local simulator's
+`/sim/key`.
 
 ## Code
 
 | File | What |
 |---|---|
-| `src/near/api.ts` | 1Click types and client (tokens, quote, status, deposit submit), `X-API-Key` when given |
+| `src/near/api.ts` | 1Click types and client (tokens, quote, status, deposit submit, generate and submit intent), `X-API-Key` when given |
+| `src/near/intents.ts` | an Intents balance: the check of the transfer intent the refund key signs, ERC-191 signing, the balance over NEAR RPC |
 | `src/near/leg.ts` | the handoff contract: builds the quote request, checks the signed answer, `handoffOf` |
 | `src/near/signature.ts` | 1Click's quote signature (ed25519 over the signed fields and the timestamp) and 1Click's key |
 | `src/near/track.ts` | status polling until SUCCESS, REFUNDED or FAILED; our own expiry for an unpaid address |
 | `src/near/identity.ts` | the refund key, derived like the owner key under its own label; its address is an Intents account |
 | `src/near/sim/` | the simulator: engine, HTTP server, prices (dry-run or fixed), treasury payout, config |
-| `test/near.*.test.ts` | leg checks on recorded 1Click quotes, simulator lifecycle, the e2e into the trigger service, live dry runs |
+| `test/near.*.test.ts` | leg and intent checks on recorded 1Click answers, simulator lifecycle, the e2e into the trigger service (a refund moved on included, also through the CLI), live dry runs |
 
 ## The handoff contract
 
@@ -57,11 +61,39 @@ only). Against anything but a local simulator (the real 1Click, or a relay in fr
 | refuse a quote that sets `virtualChainRecipient`, `virtualChainRefundRecipient`, `customRecipientMsg` or another `referral` | they are signed too, so 1Click executes them; the leg never sends them, so someone else asked for them |
 | deliver the router's `TOKEN` only (USDC on Ethereum) | anything else waits in the forwarder for the owner's `withdraw` |
 | quote a worst fill (`minAmountOut`) of at least the trigger's `MIN_TRIGGER_AMOUNT` | less stays in the forwarder as dust |
-| refund into the device's Intents account (`refundType: INTENTS`) | no fee and no gas on a foreign chain; `ORIGIN_CHAIN` costs 1,900 to 2,768 sats on BTC and about 0.78 USDT on Tron, and moves day to day |
+| refund into the device's Intents account (`refundType: INTENTS`) | no fee and no gas on a foreign chain, and one signed transfer moves it on (below); `ORIGIN_CHAIN` costs 1,900 to 2,768 sats on BTC and about 0.78 USDT on Tron, and moves day to day |
 
 What the Snowbridge leg gets: the forwarder's balance. `SUCCESS`, `amountOut` and the payout transaction only say what to expect
 there. Deliveries that land before one trigger become one Snowbridge deposit (`test/near.e2e.test.ts`), so a NEAR swap does not
 map one to one onto a deposit id; the forwarder and the amounts tie them.
+
+## Moving a refund on
+
+A refund lands in the device's Intents account as the origin token, held by intents.near (BTC(OMNI) as
+`nep141:nbtc.bridge.near`). `pnpm near recover` finishes the top-up from there, with nothing but the refund key's signature:
+
+1. What to move: with `--deposit-address`, what that swap refunded (all of it when `REFUNDED`, the overpayment when
+   `SUCCESS`), once its quote verifies against 1Click's key and refunds into this device's account; or `--from` and `--amount`.
+2. The account's balance (intents.near's `mt_balance_of` over NEAR RPC, the simulator's ledger locally). Less than the amount
+   stops it before anything is opened: 1Click refuses such a transfer without a reason, and the intent signed for it would stay
+   valid until its address closes, ready to take the next refund of that token there.
+3. A quote paid from that account (`depositType: INTENTS`, refunds back to it) into the forwarder. Its deposit address is an
+   Intents account, and `checkQuote` checks it like any other quote, 1Click's signature and the 72 hour close included.
+4. `POST /v0/generate-intent` returns the one intent to sign: a `transfer` of the quoted amount to that deposit address.
+5. `checkIntent` refuses anything else: another receiver, token or amount, a second intent, a message for the receiver, another
+   signer or verifier, a deadline after the address closes, and a payload that is not the compact JSON of what it checked (a
+   key given twice reads as its last value here, but another parser may take the first). The refund key signs the payload as
+   it is (ERC-191, `secp256k1:` and base58 of r || s || v with v as 0 or 1), and `POST /v0/submit-intent` hands it to 1Click,
+   which runs it on intents.near.
+6. From there it is a swap like a top-up, tracked until the forwarder is paid. A swap that fails refunds into the same account.
+
+The simulator keeps a ledger per Intents account: refunds with `refundType: INTENTS` land there, and generate-intent and
+submit-intent build, verify and run the transfer as described, with the live API's answers to a bad one.
+
+Against the real 1Click and intents.near, with the test seed's empty account: the quote, generate-intent and submit-intent all
+answer without a partner key (the spec lists partner authentication), and `simulate_intents` on intents.near refuses the signed
+transfer for the balance, while a signature by another key fails as an unknown public key, so the signature form holds. The
+live suite repeats this for BTC(OMNI) and USDC on Solana. A run with a real balance is still to do.
 
 ## Verified on the live network
 
@@ -146,8 +178,7 @@ quoted price minAmountOut is a hard floor.
 
 ## Next
 
-- The device side of `INTENTS` refunds: an ERC-191 intent signed by the refund key to move the balance on. 1Click's
-  `/v0/generate-intent` (type `swap_transfer`, standard ERC-191) and `/v0/submit-intent` take a quote's deposit address and the
-  signer's Intents account, so a refund can go out again through a new quote with `depositType: INTENTS`.
+- A first `recover` with a real balance (a few USDC from Solana into the Intents account), and the same path back to the
+  user's own wallet on the origin chain.
 - Tie each NEAR swap to its Snowbridge deposit in the app (by forwarder and amounts, since deliveries before one trigger merge).
 - A partner key on a backend, then a first small mainnet swap per source.

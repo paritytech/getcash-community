@@ -1,0 +1,64 @@
+{
+  "capturedAt": "2026-12-07T09:33:42.029Z",
+  "request": {
+    "dry": false,
+    "swapType": "EXACT_INPUT",
+    "slippageTolerance": 100,
+    "originAsset": "1cs_v1:btc:native:coin",
+    "depositType": "INTENTS",
+    "destinationAsset": "nep141:eth-0xa0b86991c6218b36c1d19d4a2e9eb0ce3606eb48.omft.near",
+    "amount": "200000",
+    "refundTo": "0x4dfd61089034e99e881eb9a4e77a0053ab75f615",
+    "refundType": "INTENTS",
+    "recipient": "0x47Db8F64706d326e7014A2b3102440dFD81F503A",
+    "recipientType": "DESTINATION_CHAIN",
+    "deadline": "2026-12-07T10:34:00.000Z"
+  },
+  "response": {
+    "quote": {
+      "amountIn": "200000",
+      "amountInFormatted": "0.002",
+      "amountInUsd": "96.826000000000",
+      "minAmountIn": "200000",
+      "amountOut": "96029241",
+      "amountOutFormatted": "96.029241",
+      "amountOutUsd": "96.013204116753",
+      "minAmountOut": "95068948",
+      "timeEstimate": 17,
+      "refundFee": "0",
+      "withdrawFee": "300000",
+      "deadline": "2026-12-10T10:34:00.000Z",
+      "timeWhenInactive": "2026-12-10T10:34:00.000Z",
+      "depositAddress": "b4ada33edb95234d0ee1ff5f56dc8e3624fe20d560ff6bbfeb7effe07c161387"
+    },
+    "quoteRequest": {
+      "dry": false,
+      "depositMode": "SIMPLE",
+      "swapType": "EXACT_INPUT",
+      "slippageTolerance": 100,
+      "originAsset": "1cs_v1:btc:native:coin",
+      "depositType": "INTENTS",
+      "destinationAsset": "nep141:eth-0xa0b86991c6218b36c1d19d4a2e9eb0ce3606eb48.omft.near",
+      "amount": "200000",
+      "refundTo": "0x4dfd61089034e99e881eb9a4e77a0053ab75f615",
+      "refundType": "INTENTS",
+      "recipient": "0x47Db8F64706d326e7014A2b3102440dFD81F503A",
+      "recipientType": "DESTINATION_CHAIN",
+      "deadline": "2026-12-07T10:34:00.000Z",
+      "confidentiality": "public",
+      "quoteWaitingTimeMs": 0,
+      "insured": false,
+      "appFees": []
+    },
+    "signature": "ed25519:3vPbnsjeTjjU6AGqorHLzC8TXxGxKZceziWdypoy6LESuNwqRd7Y7F8Mv9Bq6arE5EE3sCR1Jj6ZLsT4p2oGdRMQ",
+    "timestamp": "2026-12-07T09:33:41.512Z",
+    "correlationId": "9bf1443b-1fde-4f2d-8403-46d29a44195e"
+  },
+  "generated": {
+    "intent": {
+      "standard": "erc191",
+      "payload": "{\"verifying_contract\":\"intents.near\",\"signer_id\":\"0x4dfd61089034e99e881eb9a4e77a0053ab75f615\",\"deadline\":\"2026-12-10T10:34:00.000Z\",\"nonce\":\"Vij2xgAlKBKzAPCCf/nd7xje71vQ8v4tKk+KsNOSAL0=\",\"intents\":[{\"intent\":\"transfer\",\"receiver_id\":\"b4ada33edb95234d0ee1ff5f56dc8e3624fe20d560ff6bbfeb7effe07c161387\",\"tokens\":{\"nep141:nbtc.bridge.near\":\"200000\"}}]}"
+    },
+    "correlationId": "35eff3bf-6fb1-46df-8de6-918fe77a1c42"
+  }
+}
