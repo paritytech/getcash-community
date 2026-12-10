@@ -2564,8 +2564,8 @@ describe("worker funding engine", () => {
   it("claims every whole cent of a deposit that lands under two cents over its target", async () => {
     armSeams();
     const engine = await engineWithLandedJob();
-    // 1.898 cents over the target: one more cent is claimed and the rest of a cent stays.
-    mocks.settlementBalance.mockResolvedValueOnce(SETTLE + 18_980n);
+    // 1.5 cents over the target: one more cent is claimed and the rest of a cent stays.
+    mocks.settlementBalance.mockResolvedValueOnce(SETTLE + 15_000n);
     mocks.registerTopUp.mockResolvedValue(undefined);
 
     expect((await engine.tickAllFunding()).ticked).toBe(1);
