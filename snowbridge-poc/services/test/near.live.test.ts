@@ -15,8 +15,8 @@ import { localTreasury, silent } from "./helpers/near";
 import { deployStack, tokenBalance } from "./helpers/stack";
 
 // The dry runs: real, unauthenticated 1Click dry quotes, which price and validate a request but open no address and move
-// nothing. 1Click has no testnet, so this is as close to the real service as a test gets without money. One test opens a live
-// quote paid from the test seed's Intents account, which holds nothing, so its signed transfer cannot move anything.
+// nothing. 1Click has no testnet, so this is as close to the real service as a test gets without money. One test opens live
+// quotes paid from the test seed's Intents account, which holds nothing, so their signed transfers cannot move anything.
 // Run with NEAR_LIVE=1 pnpm vitest run test/near.live.test.ts
 const live = process.env.NEAR_LIVE === "1";
 const SEED = "near-live-dry-run";
@@ -110,7 +110,9 @@ describe.skipIf(!live)("1Click dry runs (live)", () => {
       ["USDT@tron", "150", "TNPeeaaFB7K9cmo4uQpcU32zGK8G1NYqeL"],
     ] as const) {
       const origin = findAsset(tokens, from);
-      const intents = checkQuote(legFor(from, amount), await client.quote(buildQuoteRequest(legFor(from, amount))));
+      // One leg for the request and the check: two would each take their own deadline, a millisecond apart now and then.
+      const intentsLeg = legFor(from, amount);
+      const intents = checkQuote(intentsLeg, await client.quote(buildQuoteRequest(intentsLeg)));
       await pause();
       const originLeg = legFor(from, amount, { refund: { type: "ORIGIN_CHAIN", to: refundTo } });
       const originChain = checkQuote(originLeg, await client.quote(buildQuoteRequest(originLeg)));
@@ -161,16 +163,20 @@ describe.skipIf(!live)("1Click dry runs (live)", () => {
   });
 
   it("quotes a refund out of the Intents account, whose one transfer the device checks and signs in the form intents.near takes", async () => {
-    const leg = { ...legFor("BTC(OMNI)@btc", "0.002"), dry: false, depositType: "INTENTS" as const };
-    const quote = checkQuote(leg, await client.quote(buildQuoteRequest(leg)));
-    const { intent } = await client.generateIntent(quote.depositAddress!, refund);
-    checkIntent(intent.payload, { signer: refund, depositAddress: quote.depositAddress!, assetId: leg.originAsset, amount: quote.amountIn, closesAt: quote.inactiveAt! });
-    const signed = await signIntent(intent.payload, deriveRefundAccount(SEED).key);
-    // intents.near checks the signature before the balance (another key fails as an unknown public key), so failing on the
-    // balance of this empty account means it took the signature.
-    expect(await simulateOnVerifier(signed)).toMatch(/insufficient balance/);
-    await expect(client.submitIntent(signed)).rejects.toMatchObject({ status: 400, message: "Signed intent simulation failed" });
-    await pause();
+    // Omni BTC, which the ledger holds under another id, and a NEP-141 token held as itself.
+    for (const [from, amount] of [["BTC(OMNI)@btc", "0.002"], ["USDC@sol", "5"]] as const) {
+      const leg = { ...legFor(from, amount), dry: false, depositType: "INTENTS" as const };
+      const quote = checkQuote(leg, await client.quote(buildQuoteRequest(leg)));
+      const { intent } = await client.generateIntent(quote.depositAddress!, refund);
+      checkIntent(intent.payload, { signer: refund, depositAddress: quote.depositAddress!, assetId: leg.originAsset, amount: quote.amountIn, closesAt: quote.inactiveAt! });
+      const signed = await signIntent(intent.payload, deriveRefundAccount(SEED).key);
+      // intents.near checks the signature before the balance: another key fails as an unknown public key, so failing on the
+      // balance of this empty account means it took the signature.
+      expect(await simulateOnVerifier(await signIntent(intent.payload, deriveRefundAccount("someone-else").key)), from).toMatch(/public key .* doesn't exist/);
+      expect(await simulateOnVerifier(signed), from).toMatch(/insufficient balance/);
+      await expect(client.submitIntent(signed)).rejects.toMatchObject({ status: 400, message: "Signed intent simulation failed" });
+      await pause();
+    }
   });
 
   it("runs a whole swap in the simulator at the price of a real dry quote", async () => {

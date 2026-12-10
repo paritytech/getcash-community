@@ -65,6 +65,9 @@ describe("a refund moved on from the Intents account", () => {
       ["a deadline past the address closing", edited((p) => (p.deadline = new Date(Date.parse(response.quote.deadline!) + 1).toISOString()))],
       ["a short nonce", edited((p) => (p.nonce = "AAAA"))],
       ["a field the transfer does not need", edited((p) => (p.referral = "relay"))],
+      // JSON.parse keeps the last of two equal keys, another parser may keep the first, so the payload must not carry one twice.
+      ["another intents list ahead of the checked one", payload.replace('"intents":[', '"intents":[{"intent":"transfer","receiver_id":"relay.near","tokens":{"nep141:nbtc.bridge.near":"200000"}}],"intents":[')],
+      ["another receiver ahead of the checked one", payload.replace('"receiver_id":', '"receiver_id":"relay.near","receiver_id":')],
       ["an expired intent", payload, { now: Date.parse(response.quote.deadline!) }],
       ["not JSON", "transfer everything"],
     ];

@@ -349,11 +349,14 @@ describe("1Click simulator", () => {
     const submit = async (signedData: unknown) => rejection(sim.submitIntent({ type: "swap_transfer", signedData }));
 
     expect(await submit({ standard: "erc191", payload: "{}", signature: "secp256k1:1" })).toEqual({ status: 400, message: "Cannot parse signed intent" });
-    expect(await submit(await signIntent(payload, deriveRefundAccount("someone-else").key))).toEqual({ status: 400, message: "Signed intent simulation failed" });
     expect(await submit(await signIntent(payload, REFUND_KEY))).toEqual({ status: 400, message: "Signed intent simulation failed" });
     expect(sim.balance(REFUND, OMNI_BTC)).toBe(100_000n);
 
+    // With the balance covering the transfer, only the signature can refuse another key's intent.
     sim.credit(REFUND, OMNI_BTC, 100_000n);
+    expect(await submit(await signIntent(payload, deriveRefundAccount("someone-else").key))).toEqual({ status: 400, message: "Signed intent simulation failed" });
+    expect(sim.balance(REFUND, OMNI_BTC)).toBe(200_000n);
+
     const signed = await signIntent(payload, REFUND_KEY);
     await sim.submitIntent({ type: "swap_transfer", signedData: signed });
     sim.credit(REFUND, OMNI_BTC, 200_000n);
