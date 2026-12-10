@@ -44,6 +44,9 @@ export type ExpectedTransfer = {
 // closes. A second intent, another receiver, a message for the receiver or any field the transfer does not need is refused.
 export function checkIntent(payload: string, expected: ExpectedTransfer): void {
   const parsed = parseObject(payload, "intent payload");
+  // The checks below see what JSON.parse makes of the text, which keeps the last of two equal keys; a parser that keeps the first
+  // would run something else. So the text must be the compact JSON of what is checked, each field once, as 1Click builds it.
+  if (JSON.stringify(parsed) !== payload) throw new IntentError("intent payload is not compact JSON with each field once");
   sameKeys(parsed, PAYLOAD_KEYS, "intent payload");
   if (parsed.verifying_contract !== VERIFIER) throw new IntentError(`intent is for ${String(parsed.verifying_contract)}, not ${VERIFIER}`);
   if (parsed.signer_id !== expected.signer) throw new IntentError(`intent is signed for ${String(parsed.signer_id)}, not ${expected.signer}`);
