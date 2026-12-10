@@ -194,6 +194,11 @@ function copy(target: "amount" | "address") {
       <Copy class="size-6 shrink-0 text-fg-secondary" aria-hidden="true" />
     </button>
 
+    <p class="shrink-0 pt-3 text-body-s text-fg-secondary">
+      Use this deposit address only once.<br />
+      Each top-up gets a new one, for your privacy.
+    </p>
+
     <template #actions>
       <div class="flex flex-col pt-6">
         <CopiedPill />
