@@ -49,7 +49,7 @@ unless `--live --mainnet`, and `recover` needs `--mainnet`. Quotes are checked a
 | `src/near/track.ts` | status polling until SUCCESS, REFUNDED or FAILED; our own expiry for an unpaid address |
 | `src/near/identity.ts` | the refund key, derived like the owner key under its own label; its address is an Intents account |
 | `src/near/sim/` | the simulator: engine, HTTP server, prices (dry-run or fixed), treasury payout, config |
-| `test/near.*.test.ts` | leg and intent checks on recorded 1Click answers, simulator lifecycle, the e2e into the trigger service (a refund moved on included), live dry runs |
+| `test/near.*.test.ts` | leg and intent checks on recorded 1Click answers, simulator lifecycle, the e2e into the trigger service (a refund moved on included, also through the CLI), live dry runs |
 
 ## The handoff contract
 
@@ -72,13 +72,20 @@ map one to one onto a deposit id; the forwarder and the amounts tie them.
 A refund lands in the device's Intents account as the origin token, held by intents.near (BTC(OMNI) as
 `nep141:nbtc.bridge.near`). `pnpm near recover` finishes the top-up from there, with nothing but the refund key's signature:
 
-1. A quote paid from that account (`depositType: INTENTS`, refunds back to it) into the forwarder. Its deposit address is an
+1. What to move: with `--deposit-address`, what that swap refunded (all of it when `REFUNDED`, the overpayment when
+   `SUCCESS`), once its quote verifies against 1Click's key and refunds into this device's account; or `--from` and `--amount`.
+2. The account's balance (intents.near's `mt_balance_of` over NEAR RPC, the simulator's ledger locally). Less than the amount
+   stops it before anything is opened: 1Click refuses such a transfer without a reason, and the intent signed for it would stay
+   valid until its address closes, ready to take the next refund of that token there.
+3. A quote paid from that account (`depositType: INTENTS`, refunds back to it) into the forwarder. Its deposit address is an
    Intents account, and `checkQuote` checks it like any other quote, 1Click's signature and the 72 hour close included.
-2. `POST /v0/generate-intent` returns the one intent to sign: a `transfer` of the quoted amount to that deposit address.
-3. `checkIntent` refuses anything else: another receiver, token or amount, a second intent, a message for the receiver, another
-   signer or verifier, a deadline after the address closes. The refund key signs the payload as it is (ERC-191, `secp256k1:`
-   and base58 of r || s || v with v as 0 or 1), and `POST /v0/submit-intent` hands it to 1Click, which runs it on intents.near.
-4. From there it is a swap like a top-up, tracked until the forwarder is paid. A swap that fails refunds into the same account.
+4. `POST /v0/generate-intent` returns the one intent to sign: a `transfer` of the quoted amount to that deposit address.
+5. `checkIntent` refuses anything else: another receiver, token or amount, a second intent, a message for the receiver, another
+   signer or verifier, a deadline after the address closes, and a payload that is not the compact JSON of what it checked (a
+   key given twice reads as its last value here, but another parser may take the first). The refund key signs the payload as
+   it is (ERC-191, `secp256k1:` and base58 of r || s || v with v as 0 or 1), and `POST /v0/submit-intent` hands it to 1Click,
+   which runs it on intents.near.
+6. From there it is a swap like a top-up, tracked until the forwarder is paid. A swap that fails refunds into the same account.
 
 The simulator keeps a ledger per Intents account: refunds with `refundType: INTENTS` land there, and generate-intent and
 submit-intent build, verify and run the transfer as described, with the live API's answers to a bad one.
@@ -86,7 +93,7 @@ submit-intent build, verify and run the transfer as described, with the live API
 Against the real 1Click and intents.near, with the test seed's empty account: the quote, generate-intent and submit-intent all
 answer without a partner key (the spec lists partner authentication), and `simulate_intents` on intents.near refuses the signed
 transfer for the balance, while a signature by another key fails as an unknown public key, so the signature form holds. The
-live suite repeats this. A run with a real balance is still to do.
+live suite repeats this for BTC(OMNI) and USDC on Solana. A run with a real balance is still to do.
 
 ## Verified on the live network
 
