@@ -9,7 +9,7 @@ import { isLoopback, loadNearEnv } from "./env";
 import { deriveRefundAccount } from "./identity";
 import { checkIntent, intentsBalance, ledgerTokenId, signIntent } from "./intents";
 import { buildQuoteRequest, checkQuote, handoffOf, type LegQuote, type LegRequest } from "./leg";
-import { ONE_CLICK_QUOTE_KEY } from "./signature";
+import { ONE_CLICK_QUOTE_KEY, verifyQuoteSignature } from "./signature";
 import { trackSwap } from "./track";
 
 const USAGE = `usage: near <command> [options]
@@ -23,8 +23,9 @@ commands:
   deposit   simulator only: --amount of the origin asset arrives at --deposit-address
   topup     simulator only: register the forwarder, open a live quote, deposit, track, then wait for the trigger service
   balance   what the device's Intents account holds of --from (where refunds land)
-  recover   move a refund out of the device's Intents account into the forwarder: --deposit-address of the refunded swap, or
-            --from and --amount; the transfer intent is checked and signed by the refund key (--dry only prices it)
+  recover   move a refund out of the device's Intents account into the forwarder: --deposit-address of the swap that refunded
+            it, or --from and --amount; the balance is read first, then the transfer intent is checked and signed by the
+            refund key (--dry only prices it)
 
 options (env fallback):
   --from SYMBOL@chain|assetId   origin asset, e.g. BTC(OMNI)@btc, USDT@tron, SOL@sol (1Click signs BTC as Omni BTC)
@@ -43,7 +44,7 @@ options (env fallback):
   --quote-key ed25519:...       key the quote signature must verify against; default 1Click's, or /sim/key of a local simulator
   --seed (USER_SEED), --factory (FACTORY_ADDRESS), --trigger-url (TRIGGER_URL, default http://127.0.0.1:8787)
   --to (NEAR_DESTINATION_ASSET, default USDC on Ethereum), --min-delivery (NEAR_MIN_DELIVERY, base units; default one whole token)
-  --rpc-url (NEAR_RPC_URL)      NEAR RPC for balance on the real network
+  --rpc-url (NEAR_RPC_URL)      NEAR RPC for balance and recover on the real network
 env file: NEAR_ENV_FILE, default .env.near (then .env.user for the seed, factory and trigger URL)`;
 
 type Values = Record<string, string | boolean | undefined>;
@@ -135,9 +136,7 @@ async function main(): Promise<void> {
       const refund = deriveRefundAccount(need(str(values.seed) ?? process.env.USER_SEED, "--seed or USER_SEED"));
       const origin = findAsset(await client.tokens(), need(values.from, "--from"));
       const token = ledgerTokenId(origin.assetId);
-      const held = simulator
-        ? await simBalance(url, refund.intentsAccount, token)
-        : await intentsBalance(refund.intentsAccount, token, str(values["rpc-url"]) ?? process.env.NEAR_RPC_URL);
+      const held = await intentsHeld(url, simulator, values, refund.intentsAccount, token);
       return print({ account: refund.intentsAccount, asset: label(origin), token, balance: fromBaseUnits(held, origin) });
     }
     case "recover": {
@@ -145,7 +144,7 @@ async function main(): Promise<void> {
       if (!dry && !simulator && values.mainnet !== true) {
         throw new Error(`recover against ${url} moves a real Intents balance into a mainnet swap; add --mainnet if that is what you want`);
       }
-      return recover(client, values, dry, simulator, await quoteKey());
+      return recover(client, url, values, dry, simulator, await quoteKey());
     }
     default:
       console.error(USAGE);
@@ -277,7 +276,7 @@ async function topup(client: OneClickClient, url: string, values: Values, quoteK
 // A refund into the device's Intents account, moved on to the forwarder: a quote paid from that account (`depositType: INTENTS`),
 // checked like any quote, then the one transfer intent 1Click asks for, checked and signed by the refund key on the device. From
 // there it is a swap like any top-up, tracked until the forwarder is paid.
-async function recover(client: OneClickClient, values: Values, dry: boolean, simulator: boolean, quoteKey: string): Promise<void> {
+async function recover(client: OneClickClient, url: string, values: Values, dry: boolean, simulator: boolean, quoteKey: string): Promise<void> {
   const started = Date.now();
   const step = (what: string, text: string) => console.log(`+${((Date.now() - started) / 1000).toFixed(1).padStart(5)}s  ${what.padEnd(10)} ${text}`);
   const refund = deriveRefundAccount(need(str(values.seed) ?? process.env.USER_SEED, "--seed or USER_SEED (the refund key derives from it)"));
@@ -286,20 +285,32 @@ async function recover(client: OneClickClient, values: Values, dry: boolean, sim
   let amount: bigint;
   const refunded = str(values["deposit-address"]);
   if (refunded) {
-    // The swap that was refunded says what came back and where; only a refund into this device's account is this key's to move.
+    // The swap says what came back and where: all of it when it was refunded, what was paid in beyond the quote when it succeeded.
+    // Its quote is checked against 1Click's key, so the asset and the refund account are 1Click's word, and only a refund into
+    // this device's account is this key's to move.
     const status = await client.status(refunded);
+    if (!verifyQuoteSignature(status.quoteResponse, quoteKey)) throw new Error(`the quote of ${refunded} does not verify against ${quoteKey}`);
     const echo = status.quoteResponse.quoteRequest;
-    if (status.status !== "REFUNDED") throw new Error(`${refunded} is ${status.status}, not REFUNDED`);
     if (echo.refundType !== "INTENTS" || echo.refundTo.toLowerCase() !== refund.intentsAccount) {
-      throw new Error(`${refunded} was refunded to ${echo.refundType} ${echo.refundTo}, not to this device's Intents account ${refund.intentsAccount}`);
+      throw new Error(`${refunded} refunds to ${echo.refundType} ${echo.refundTo}, not to this device's Intents account ${refund.intentsAccount}`);
     }
-    origin = findAsset(tokens, echo.originAsset);
     amount = BigInt(status.swapDetails.refundedAmount ?? "0");
+    if (status.status !== "REFUNDED" && !(status.status === "SUCCESS" && amount > 0n)) throw new Error(`${refunded} is ${status.status} and refunded nothing`);
+    origin = findAsset(tokens, echo.originAsset);
   } else {
     origin = findAsset(tokens, need(values.from, "--from (or --deposit-address of the refunded swap)"));
     amount = toBaseUnits(need(values.amount, "--amount"), origin);
   }
   if (amount <= 0n) throw new Error("nothing to move: the refund is empty");
+
+  // The balance before anything is opened: 1Click refuses a transfer the balance does not cover without saying why, and the
+  // intent signed for it would stay valid until its address closes, ready to take the next refund of this token there.
+  const token = ledgerTokenId(origin.assetId);
+  const held = await intentsHeld(url, simulator, values, refund.intentsAccount, token);
+  step("balance", `${fromBaseUnits(held, origin)} ${label(origin)} (${token}) in Intents account ${refund.intentsAccount}`);
+  if (held < amount && !dry) {
+    throw new Error(`the Intents account holds ${fromBaseUnits(held, origin)} ${label(origin)}, less than the ${fromBaseUnits(amount, origin)} to move`);
+  }
 
   const plan = await planLeg(client, values, dry, { origin, amount, account: refund.intentsAccount });
   const { request, destination, forwarder } = plan;
@@ -344,6 +355,11 @@ async function simKey(url: string): Promise<string> {
   const response = await fetch(new URL("/sim/key", url));
   if (!response.ok) throw new Error(`${url} is neither 1Click nor the simulator (no /sim/key); pass --quote-key`);
   return ((await response.json()) as { publicKey: string }).publicKey;
+}
+
+// What an Intents account holds of a ledger token: the simulator's ledger locally, intents.near over NEAR RPC anywhere else.
+function intentsHeld(url: string, simulator: boolean, values: Values, account: string, token: string): Promise<bigint> {
+  return simulator ? simBalance(url, account, token) : intentsBalance(account, token, str(values["rpc-url"]) ?? process.env.NEAR_RPC_URL);
 }
 
 async function simBalance(url: string, account: string, token: string): Promise<bigint> {
