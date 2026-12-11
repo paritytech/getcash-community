@@ -716,12 +716,11 @@ describe("requests store: the chain step", () => {
 
     const FIRST = requestRefOf("dot-assethub", 1);
     const FOUND = requestRefOf("dot-assethub", 1, 1);
-    /** The hand-off the native top-up converted with: its claim held to the target. */
+    /** The hand-off the native top-up converted with. */
     const FIRST_HANDOFF: WorkerHandoffPayload = {
       ...AWAITING_HANDOFF,
       label: "onramp:eph:dot-assethub:1",
       burnerAddress: "native",
-      exactClaim: true,
       tier: "pool",
     };
     /** The hand-off of the found deposit `ref` on that account, registered at `now`. */

@@ -292,7 +292,6 @@ describe("the top-up a found deposit becomes", () => {
     keepNativeForFees: "100000000",
     keepAliveNative: "100000000",
     askRoundingNative: "5",
-    exactClaim: true,
     tier: "pool",
   };
   const find: FoundDeposit = {

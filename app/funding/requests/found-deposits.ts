@@ -267,19 +267,17 @@ export function nextFoundDeposit(
 
 /** The hand-off a found deposit converts with, its deposit window still the first top-up's:
  *  that top-up's own, for the account's key and chains, with the route and the figures of what
- *  was found, claim ids of its own, and no hold of the claim to the target, so that it takes
- *  every whole cent on the account. A find that asks first is asked for its fair value, cut to
- *  the cent: the pool gives less, so the worker holds the deposit on the price and converts
+ *  was found and claim ids of its own. A find that asks first is asked for its fair value, cut
+ *  to the cent: the pool gives less, so the worker holds the deposit on the price and converts
  *  nothing until the buyer continues with what it buys. */
 export function foundDepositHandoff(
   find: FoundDeposit,
   first: WorkerHandoffPayload,
   ref: RequestRef,
 ): WorkerHandoffPayload {
-  const { exactClaim: _exact, ...own } = first;
   const receive = find.kind === "ask" ? find.fair - (find.fair % CENT) : find.value.receive;
   return {
-    ...continuedHandoff(own, find.route, { ...find.value, receive }),
+    ...continuedHandoff(first, find.route, { ...find.value, receive }),
     claimIdOffset: claimIdOffsetOf(ref),
   };
 }
