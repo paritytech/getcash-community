@@ -449,6 +449,10 @@ export interface TopUpRecord {
    *  less of the picked token or some of another. The request stays on its deposit while this is
    *  set, and the buyer chooses to continue with what arrived or to take it back. */
   depositMismatch?: DepositMismatchState;
+  /** A found deposit only: it is asked for more than the pool gives a deposit of its size, so
+   *  its worker holds it on the price from the start, for the buyer to decide. Dropped once the
+   *  buyer continues with what it buys. */
+  asksFirst?: true;
   /** When the host first reported the claim in a block with the full amount, before finality.
    *  Set once and never cleared; the screens show a `claiming` record done from here. */
   creditedAt?: number;

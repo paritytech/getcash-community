@@ -603,6 +603,42 @@ describe("top-up timeline, a wait on the pool price", () => {
     },
   );
 
+  /** A found deposit whose worker has waited on the price since Received. */
+  const found = (facts: Partial<TopUpRecord> = {}): TopUpRecord => ({
+    ...cryptoRecord(),
+    ref: requestRefOf("dot-assethub", 3, 1),
+    status: seen,
+    witnesses: waiting(RECEIVED).witnesses,
+    ...facts,
+  });
+
+  it("gives a found deposit that asks first its choice at once, in its own words", () => {
+    const asking = found({ asksFirst: true });
+    expect(priceWaitStage(asking, RECEIVED)).toBe("choosing");
+
+    const timeline = openedTimeline(asking, directRoute, { now: RECEIVED, watchingSince: SENT });
+    expect(timeline.view.state).toBe("delayed");
+    expect(timeline.message).toEqual(delay("This deposit is large for the market."));
+    expect(listHeadline("crypto", timeline)).toEqual({ text: "Waiting for you", delayed: true });
+    expect(pricePrompt(asking, held("DOT", 23_300_000n))).toEqual({
+      ...offer("DOT", "$23.30 CASH"),
+      message: delay("This deposit is large for the market. Your 16.08 DOT buys $23.30 CASH now."),
+      detail: "You can continue or get it back.",
+    });
+  });
+
+  it("keeps a found deposit that converts on the timing and words of a price that moved", () => {
+    const converting = found();
+    expect(priceWaitStage(converting, RECEIVED + MINUTE - 1)).toBe("quiet");
+    expect(priceWaitStage(converting, RECEIVED + 10 * MINUTE - 1)).toBe("trying");
+
+    const now = RECEIVED + 10 * MINUTE;
+    const timeline = openedTimeline(converting, directRoute, { now, watchingSince: now });
+    expect(timeline.message).toEqual(delay("Prices moved. Trying to match your quoted price."));
+    expect(listHeadline("crypto", timeline)).toEqual({ text: "Price moved", delayed: true });
+    expect(pricePrompt(converting, held("DOT", 23_300_000n))).toEqual(offer("DOT", "$23.30 CASH"));
+  });
+
   const SHORT = { kind: "short", asset: "DOT", amount: "1", at: SENT } as const;
 
   it.each([

@@ -49,13 +49,15 @@ type UserObservation = Extract<Observation, { source: "user" }>;
 type HostObservation = Extract<Observation, { source: "host" }>;
 type ProviderResult = Extract<Observation, { source: "provider"; result: unknown }>;
 /** The fields a positive money observation clears from a record it resurrects, the mismatch a
- *  Polkadot deposit drops once it is settled one way or the other, and the early claim word and
- *  the claim's amount a retry drops. */
+ *  Polkadot deposit drops once it is settled one way or the other, the mark of a found deposit
+ *  that asks first, which goes once the buyer continues, and the early claim word and the claim's
+ *  amount a retry drops. */
 type ClearedField =
   | "cancelledAt"
   | "failureReason"
   | "failure"
   | "depositMismatch"
+  | "asksFirst"
   | "creditedAt"
   | "claimAmount"
   | "depositDroppedAt";
@@ -754,7 +756,7 @@ function applyUser(record: TopUpRecord, observation: UserObservation): TopUpReco
           conversion: terms.conversion,
           handoff: terms.handoff,
         },
-        ["depositMismatch"],
+        ["depositMismatch", "asksFirst"],
       );
     }
     case "deposit-taken-back": {

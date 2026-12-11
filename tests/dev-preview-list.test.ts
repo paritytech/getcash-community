@@ -83,6 +83,7 @@ describe("preview deck list scenes", () => {
     expect(lineOf("top-up / list: waiting")).toEqual(["Waiting for your deposit"]);
     expect(lineOf("top-up / list: converting")).toEqual(["Adding to your balance"]);
     expect(lineOf("top-up / list: adding")).toEqual(["Adding to your balance"]);
+    expect(lineOf("top-up / list: found deposit, waiting")).toEqual(["Waiting for you"]);
     // A fiat provider that is late may still take the money: the line says not to pay again.
     expect(lineOf("top-up / list: retrying")).toEqual(["Delayed, don't pay again"]);
     expect(lineOf("top-up / list: taking longer")).toEqual(["Delayed, don't pay again"]);
@@ -90,7 +91,11 @@ describe("preview deck list scenes", () => {
 
   it("ambers a delayed card off the record's own rail state", async () => {
     const scenes = await listScenes();
-    for (const name of ["top-up / list: retrying", "top-up / list: taking longer"]) {
+    for (const name of [
+      "top-up / list: retrying",
+      "top-up / list: taking longer",
+      "top-up / list: found deposit, waiting",
+    ]) {
       expect(
         scenes.get(name)!.map((row) => row.progress.delayed),
         name,

@@ -98,12 +98,12 @@ describe("a top-up on screen that waits on the price", () => {
   });
 
   /** The top-up on screen, priced once: its deposit buys 23.30 CASH. */
-  async function priced() {
+  async function priced(record = waiting()) {
     const requests = useRequestsStore();
-    await requests.create(REF, waiting());
+    await requests.create(record.ref, record);
     // The record stands as given: nothing polls, and the test moves the second hand.
     requests.pausePolls();
-    requests.setForeground(REF);
+    requests.setForeground(record.ref);
     quote.mockResolvedValueOnce(value(23_300_000n));
     const session = useSessionStore();
     await vi.waitFor(() =>
@@ -152,9 +152,9 @@ describe("a top-up on screen that waits on the price", () => {
   });
 
   /** The worker's answer to a stop, as it stores the job before it answers. */
-  const workerLeaves = (job: object) =>
+  const workerLeaves = (job: object, sessionId = "dot-assethub:3") =>
     call.mockImplementationOnce(() =>
-      host.write(WORKER_JOBS_KEY, JSON.stringify({ "dot-assethub:3": { done: false, ...job } })),
+      host.write(WORKER_JOBS_KEY, JSON.stringify({ [sessionId]: { done: false, ...job } })),
     );
 
   it("pauses once the worker let the deposit go, before the buyer takes it back", async () => {
@@ -169,6 +169,56 @@ describe("a top-up on screen that waits on the price", () => {
     });
     expect(session.heldDeposit).toBeNull();
     expect(session.mismatchError).toBeNull();
+  });
+
+  describe("as a found deposit that asks first, with no world of its own", () => {
+    const FOUND = requestRefOf("dot-assethub", 3, 1);
+    /** Registered a second ago, with claim ids of its own. */
+    function asking(): TopUpRecord {
+      const record = waiting();
+      const handoff = { ...record.handoff!, claimIdOffset: 1_000_000 };
+      return { ...record, ref: FOUND, asksFirst: true, handoff };
+    }
+    beforeEach(() => vi.setSystemTime(FIXTURE_NOW + 1_000));
+
+    it("continues at the figure shown at once, on its own claim ids, as one that converts", async () => {
+      const { requests, session } = await priced(asking());
+
+      expect(await session.acceptDepositMismatch()).toBe(true);
+      expect(call).toHaveBeenCalledExactlyOnceWith("amendFunding", {
+        sessionId: "dot-assethub:3/1",
+        tier: "pool",
+        settleAmount: "23300000",
+        remoteFeeBuffer: "0",
+        keepNativeForFees: "0",
+        claimIdOffset: 1_000_000,
+        depositExpiresAt: Date.now() + depositWindowFor("crypto"),
+      });
+      const continued = requests.get(FOUND);
+      expect(continued).toMatchObject({
+        amountHuman: "23.3",
+        handoff: { settleAmount: "23300000", claimIdOffset: 1_000_000 },
+      });
+      expect(continued).not.toHaveProperty("asksFirst");
+    });
+
+    it("stays paused once the worker let the deposit go", async () => {
+      const { requests, session } = await priced(asking());
+      workerLeaves(
+        { phase: "failed", failure: "cancelled", priceWaitSince: FIXTURE_NOW },
+        "dot-assethub:3/1",
+      );
+
+      expect(await session.stopPriceWait()).toBe(true);
+      expect(call).toHaveBeenCalledExactlyOnceWith("cancelFunding", {
+        sessionId: "dot-assethub:3/1",
+      });
+      expect(requests.get(FOUND)).toMatchObject({
+        asksFirst: true,
+        status: { kind: "failed", recoverable: true },
+        failure: { message: FUNDING_PAUSED_REASON },
+      });
+    });
   });
 
   it("leaves a deposit the worker is converting where it is", async () => {

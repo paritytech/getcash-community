@@ -1,6 +1,6 @@
 // The rules of the daily read of finished top-ups' accounts: which top-ups it covers, what each
 // round asks of the chain, what the answers say each account holds, what becomes of each
-// holding, and the top-up a holding that converts becomes.
+// holding, and the top-up a find becomes.
 
 import { describe, expect, it } from "vitest";
 import { TOKENS } from "@getsome/core";
@@ -27,10 +27,12 @@ import {
 import { migrateRecord } from "../app/funding/requests/migrate";
 import {
   isDirectDeposit,
+  type Observation,
   type RequestRecord,
   type TopUpRecord,
   type WorkerHandoffPayload,
 } from "../app/funding/requests/model";
+import { applyTopUp } from "../app/funding/requests/transitions/top-up";
 import { requestRefOf } from "../app/utils/request-index";
 import type { AccountOnAh } from "../lib/coinage-live";
 import { awaitingDepositCryptoRecord, FIXTURE_NOW, settledCardRecord } from "./fixtures/requests";
@@ -305,6 +307,14 @@ describe("the top-up a found deposit becomes", () => {
     },
     fair: 24_990_000n,
   };
+  /** 25 USDC the pool gives 24.3 CASH for, and 25.106789 at the rate a hundredth of it gets. */
+  const large: FoundDeposit = {
+    kind: "ask",
+    held: { ...find.held, token: "USDC" },
+    route: { tier: "pool", external: "USDC" },
+    value: { ...find.value, receive: 24_300_000n },
+    fair: 25_106_789n,
+  };
 
   it("takes the round after the highest any record or worker job has on its account", () => {
     const taken = [
@@ -382,6 +392,55 @@ describe("the top-up a found deposit becomes", () => {
       rail: { provider: "manual" },
     });
     expect(isDirectDeposit(record)).toBe(true);
+  });
+
+  it("asks a find that loses too much to its size for its fair value in whole cents, and marks it", () => {
+    const ref = requestRefOf("meld-card", 7, 1);
+
+    const handoff = foundDepositHandoff(large, FIRST_HANDOFF, ref);
+
+    expect(handoff).toEqual({
+      ...foundDepositHandoff({ ...large, kind: "convert" }, FIRST_HANDOFF, ref),
+      settleAmount: "25100000",
+    });
+    expect(foundDepositRecord(large, ref, handoff, NOW)).toMatchObject({
+      amountHuman: "25.1",
+      asksFirst: true,
+      handoff,
+    });
+    expect(foundDepositRecord(find, ref, handoff, NOW)).not.toHaveProperty("asksFirst");
+  });
+
+  it.each([
+    ["kept while the buyer asked it back", "cancelled", false],
+    ["let go once its deposit window ended the wait", "expired", true],
+  ])("is %s", (_, failure, letGo) => {
+    const ref = requestRefOf("meld-card", 7, 1);
+    const job = {
+      done: false,
+      fundsSeenAt: null,
+      priceWaitSince: NOW,
+      lastTickAt: NOW,
+      claim: null,
+    };
+    const stopped = (
+      [
+        { source: "chain", at: NOW, burnerNative: "25000000", finality: "best", via: "probe" },
+        { source: "worker", at: NOW, job: { ...job, phase: "await-native" } },
+        { source: "worker", at: NOW + 1, job: { ...job, phase: "failed", failure } },
+      ] satisfies Observation[]
+    ).reduce(applyTopUp, foundDepositRecord(large, ref, FIRST_HANDOFF, NOW));
+
+    expect(stopped.status).toMatchObject({ kind: "failed", recoverable: true });
+    expect(endedUnsent(stopped)).toBe(letGo);
+    // The account read empty ends it either way.
+    const emptied = applyTopUp(stopped, {
+      source: "user",
+      at: NOW + 2,
+      event: "deposit-taken-back",
+    });
+    expect(emptied).toMatchObject({ status: { kind: "expired" }, depositTakenBackAt: NOW + 2 });
+    expect(endedUnsent(emptied)).toBe(true);
   });
 
   it("is let go once it ended with nothing sent, and kept otherwise", () => {

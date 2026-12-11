@@ -32,9 +32,11 @@ const LAST_PROVIDER_PHASE = 2;
  *  part of the timeline the top-up is in. The journey's timeline carries the detail. */
 export function listHeadline(route: FundingRoute, timeline?: TopUpTimeline): ListHeadline {
   if (timeline === undefined) return { text: WAITING[route], delayed: false };
-  const { view, recovery, priceWait } = timeline;
+  const { view, recovery, priceWait, asksFirst } = timeline;
   if (recovery !== undefined) return { text: recoveryHeadline(recovery), delayed: true };
-  if (priceWait !== undefined) return { text: "Price moved", delayed: true };
+  if (priceWait !== undefined) {
+    return { text: asksFirst ? "Waiting for you" : "Price moved", delayed: true };
+  }
   const delayed = view.state === "delayed";
   if (lastReached(view) > LAST_PROVIDER_PHASE) return { text: "Adding to your balance", delayed };
   // A fiat provider that is late or retrying may still take the money: never invite a second one.

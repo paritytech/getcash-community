@@ -1955,7 +1955,8 @@ export const useRequestsStore = defineStore("requests", () => {
   /** Whether the buyer emptied the top-up's own account: a read within `CANCEL_CONFIRM_MS` found
    *  nothing in any direct token, and the job read after it still sent nothing on, since the
    *  worker stores a submit before it leaves. A read that failed or did not answer leaves that
-   *  unknown: not emptied. */
+   *  unknown: not emptied. A found deposit's account is judged on its own token alone: another
+   *  one there is what an earlier top-up left. */
   async function depositTakenBack(ref: RequestRef, sessionId: string): Promise<boolean> {
     const sourceId = effectiveSourceId(ref);
     const read = await bounded("the deposit read", CANCEL_CONFIRM_MS, async () => {
@@ -1966,7 +1967,7 @@ export const useRequestsStore = defineStore("requests", () => {
       devLog("requests", `retry goes on: ${read.reason}`, undefined, "warn");
       return false;
     }
-    if (read.value.held !== 0n || read.value.stray !== null) return false;
+    if (read.value.held !== 0n || (read.value.stray !== null && !isFoundDeposit(ref))) return false;
     return sentNothingOn((await readWorkerJobs())[sessionId]);
   }
 
@@ -3215,25 +3216,24 @@ export const useRequestsStore = defineStore("requests", () => {
     return found;
   }
 
-  /** Makes a top-up of each find that converts by itself, one for an account: a record under the
-   *  account's first top-up and its next round, with the hand-off the worker converts it with,
-   *  written as the reading that found the money leaves it, its deposit seen. The hand-off step
-   *  sends it; nothing is sent from here. The round is one no record and no worker job has, the
-   *  worker's blob read anew. Left for a later read: a second find on an account, an account
-   *  with a found deposit still open or a job the worker can still move, and one whose first
-   *  top-up kept no hand-off. True when any was made. */
+  /** Makes a top-up of each find, one for an account: a record under the account's first top-up
+   *  and its next round, with the hand-off the worker converts it with, written as the reading
+   *  that found the money leaves it, its deposit seen. The hand-off step sends it; nothing is
+   *  sent from here. The round is one no record and no worker job has, the worker's blob read
+   *  anew. Left for a later read: a second find on an account, an account with a found deposit
+   *  still open or a job the worker can still move, and one whose first top-up kept no hand-off.
+   *  True when any was made. */
   async function registerFoundDeposits(
     found: readonly FoundDeposit[],
     now: number,
   ): Promise<boolean> {
-    const converting = found.filter(({ kind }) => kind === "convert");
-    if (converting.length === 0) return false;
+    if (found.length === 0) return false;
     const jobs = Object.entries(await readStoredJobs()).flatMap(([sessionId, job]) => {
       const ref = refOfSessionId(sessionId);
       return ref === null ? [] : [{ ref, job }];
     });
     let registered = false;
-    for (const find of converting) {
+    for (const find of found) {
       const first = find.held.ref;
       const left = (why: string): void =>
         devLog(
@@ -3281,10 +3281,10 @@ export const useRequestsStore = defineStore("requests", () => {
     return registered;
   }
 
-  /** Lets go of every found deposit that ended with its money still on the account: its record
-   *  is deleted, so the next daily read finds the money again and values it anew. Never the one
-   *  on screen, nor one whose job sent anything on or can still move: the worker's blob is read
-   *  anew, and a read that fails deletes nothing. */
+  /** Lets go of every found deposit that ended with its money still on the account, but one the
+   *  buyer asked back: its record is deleted, so the next daily read finds the money again and
+   *  values it anew. Never the one on screen, nor one whose job sent anything on or can still
+   *  move: the worker's blob is read anew, and a read that fails deletes nothing. */
   async function dropUnsentFoundDeposits(): Promise<void> {
     if (sandboxed.value) return;
     const ended = topUps.value.filter(

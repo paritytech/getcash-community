@@ -36,6 +36,8 @@ export interface TopUpTimeline {
   readonly recovery?: RecoveryPrompt;
   /** Present from when the timeline says the price moved, while the conversion waits on it. */
   readonly priceWait?: Exclude<PriceWaitStage, "quiet">;
+  /** That wait is a found deposit's that asks first: no price moved, and it waits for the buyer. */
+  readonly asksFirst?: true;
   /** The provider sent the funds, they are not seen yet, and the reads are fresh. */
   readonly awaitingSentFunds?: boolean;
 }
@@ -148,6 +150,7 @@ export function topUpTimeline(
     message: text.message,
     detail: reconnecting ? "Trying to reconnect" : text.detail,
     ...(priceMoved ? { priceWait } : {}),
+    ...(priceMoved && record.asksFirst ? { asksFirst: true } : {}),
     ...(view.phase === 2 && !reconnecting && depositOnBurner(record) === undefined
       ? { awaitingSentFunds: true }
       : {}),

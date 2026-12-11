@@ -12,6 +12,7 @@ import {
   type ConversionRoute,
   type DepositValue,
 } from "@getsome/funding";
+import { CASH_DECIMALS } from "@getsome/people";
 import type { AccountOnAh } from "~~/lib/coinage-live";
 import { POLKADOT_CHAIN } from "~~/lib/config";
 import { cashToAmountInput, fmtCash } from "../../utils/cash";
@@ -25,6 +26,7 @@ import {
   isFinished,
   isFoundDeposit,
   isTopUp,
+  pausedOnPrice,
   type RequestRecord,
   type TopUpRecord,
   type WorkerHandoffPayload,
@@ -44,6 +46,8 @@ export const FOUND_MAX_LOSS_BPS = 200n;
 export const NATIVE_UNIT = 10n ** BigInt(TOKENS.PAS.decimals);
 
 const NATIVE = directAssetName(TOKENS.PAS);
+/** A hundredth of a CASH, base units. */
+const CENT = 10n ** BigInt(CASH_DECIMALS - 2);
 
 type AssetToken = TokenSpec & { assetHubId: number };
 const isAssetToken = (token: TokenSpec): token is AssetToken => token.assetHubId !== undefined;
@@ -264,15 +268,18 @@ export function nextFoundDeposit(
 /** The hand-off a found deposit converts with, its deposit window still the first top-up's:
  *  that top-up's own, for the account's key and chains, with the route and the figures of what
  *  was found, claim ids of its own, and no hold of the claim to the target, so that it takes
- *  every whole cent on the account. */
+ *  every whole cent on the account. A find that asks first is asked for its fair value, cut to
+ *  the cent: the pool gives less, so the worker holds the deposit on the price and converts
+ *  nothing until the buyer continues with what it buys. */
 export function foundDepositHandoff(
   find: FoundDeposit,
   first: WorkerHandoffPayload,
   ref: RequestRef,
 ): WorkerHandoffPayload {
   const { exactClaim: _exact, ...own } = first;
+  const receive = find.kind === "ask" ? find.fair - (find.fair % CENT) : find.value.receive;
   return {
-    ...continuedHandoff(own, find.route, find.value),
+    ...continuedHandoff(own, find.route, { ...find.value, receive }),
     claimIdOffset: claimIdOffsetOf(ref),
   };
 }
@@ -285,8 +292,8 @@ export const foundDepositSource = (route: ConversionRoute): { chain: string; ass
 });
 
 /** The record a found deposit starts from, waiting for a deposit that is already there: the
- *  account's reading moves it on. A direct deposit of the token found, asked for the CASH it
- *  delivers, under `handoff`'s deposit window. */
+ *  account's reading moves it on. A direct deposit of the token found, asked for the CASH
+ *  `handoff` asks the worker for, under its deposit window. */
 export function foundDepositRecord(
   find: FoundDeposit,
   ref: RequestRef,
@@ -301,7 +308,7 @@ export function foundDepositRecord(
     ref,
     rev: 0,
     updatedAt: now,
-    amountHuman: fmtCash(find.value.receive),
+    amountHuman: fmtCash(BigInt(handoff.settleAmount)),
     ...foundDepositSource(find.route),
     sourceAmount: formatted,
     sourceSymbol: token,
@@ -320,14 +327,25 @@ export function foundDepositRecord(
     deadline: { depositExpiresAt: handoff.depositExpiresAt, source: "route" },
     handoff,
     conversion: find.route,
+    ...(find.kind === "ask" ? { asksFirst: true } : {}),
     status: { kind: "awaiting-deposit" },
     rail: { provider: "manual", status: "waiting", stage: "waiting", updatedAt: now },
     witnesses: {},
   };
 }
 
+/** The buyer asked for the deposit back: the worker stopped its wait on the price for them, and
+ *  the top-up stands paused since. Not once its account was read empty, which ends it as
+ *  expired. */
+function askedBack(record: TopUpRecord): boolean {
+  const { worker } = record.witnesses;
+  return worker?.known === true && worker.failure === "cancelled" && pausedOnPrice(record);
+}
+
 /** A found deposit that ended with its money still on the account, as its record tells it: no
- *  conversion was ever prepared for it, so nothing was claimed or trapped either. */
+ *  conversion was ever prepared for it, so nothing was claimed or trapped either. Not one the
+ *  buyer asked back: it is kept, so that its account is not read and the same money not found
+ *  again, until the account is known empty. */
 export const endedUnsent = (record: TopUpRecord): boolean =>
   isFoundDeposit(record.ref) &&
   (record.status.kind === "failed" ||
@@ -336,4 +354,5 @@ export const endedUnsent = (record: TopUpRecord): boolean =>
   record.conversionPreparedAt === undefined &&
   record.converted === undefined &&
   record.claimRegisteredAt === undefined &&
-  record.recovery === undefined;
+  record.recovery === undefined &&
+  !askedBack(record);

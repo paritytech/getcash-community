@@ -5,6 +5,7 @@ import { defineStore } from "pinia";
 import { computed, ref } from "vue";
 import { FUNDING_CHAINS, sourceIdFor } from "~~/lib/config";
 import type { DepositMismatch } from "../funding/deposit-mismatch";
+import type { HeldDeposit } from "../funding/timeline/price";
 import type { PurseWord } from "../funding/timeline/recovery";
 import { useRequestsStore } from "./requests";
 import { useSessionStore } from "./session";
@@ -46,6 +47,8 @@ export const useFlowStore = defineStore("flow", () => {
   /** Demo deck only: the purse as a scene wants the journey to read it, base units of CASH or
    *  its word for one that cannot be read. */
   const previewPurse = ref<PurseWord | null>(null);
+  /** Demo deck only: what a scene wants the journey to say a deposit held on the price buys. */
+  const previewHeldDeposit = ref<HeldDeposit | null>(null);
   /** The recovery screen for a mismatched direct deposit has taken the deposit screen. */
   const recoveringDeposit = ref(false);
 
@@ -147,6 +150,7 @@ export const useFlowStore = defineStore("flow", () => {
     previewDrillIn,
     previewMismatch,
     previewPurse,
+    previewHeldDeposit,
     recoveringDeposit,
     screen,
     setSourceByName,

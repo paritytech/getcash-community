@@ -90,6 +90,8 @@ const { chain, worker, manager, lostRequestHandoff, log } = vi.hoisted(() => {
     /** What the pool gives for a holding's whole amount, in hundredths of it; all of it when
      *  absent. */
     wholePct: null as bigint | null,
+    /** Another direct token every burner read finds beside its own. */
+    stray: null as { asset: string; amount: bigint } | null,
   };
   /** Burner subscriptions and chain-client evictions, all or Asset Hub's alone, in order. */
   const log: ("subscribe" | "evict" | "evict asset-hub")[] = [];
@@ -163,6 +165,11 @@ vi.mock("../lib/coinage-live", () => ({
     return () => {
       watcher.unsubscribed = true;
     };
+  },
+  readDirectTradeBurner: async (sourceId: string, tradeN: number) => {
+    const answer = chain.burners.get(`${sourceId}:${tradeN}`);
+    if (answer instanceof Error) throw answer;
+    return { held: answer?.free ?? 0n, stray: chain.stray };
   },
   burnerAddressFor: async (sourceId: string, tradeN: number) =>
     chain.address(`${sourceId}:${tradeN}`),
@@ -358,6 +365,7 @@ describe("requests store: the chain step", () => {
     chain.valueError = null;
     chain.unvalued.clear();
     chain.wholePct = null;
+    chain.stray = null;
     worker.available = true;
     worker.calls.length = 0;
     log.length = 0;
@@ -798,16 +806,106 @@ describe("requests store: the chain step", () => {
       expect(startFundings()).toEqual([]);
     });
 
-    it("a find that would lose too much to its size becomes nothing", async () => {
+    /** What the worker is asked for a find the pool gives 97% for: 50 CASH at the rate a
+     *  hundredth of it gets is 51.546391, in whole cents. */
+    const askingHandoff = (ref: RequestRef, now: number): WorkerHandoffPayload => ({
+      ...foundHandoff(ref, now),
+      settleAmount: "51540000",
+    });
+    /** The job of that find, its deposit held on the price since `now`. */
+    const waitingJob = (ref: RequestRef, now: number) =>
+      ({
+        ...takenJob(ref, now),
+        ...askingHandoff(ref, now),
+        priceWaitSince: now,
+      }) as WorkerJobRecord;
+
+    it("a find that would lose too much to its size becomes a found deposit asked its fair value", async () => {
       const requests = useRequestsStore();
       await settleWithFind(requests);
       chain.wholePct = 97n;
 
       await requests.reconcile("boot");
 
+      expect(requests.get(FOUND)).toMatchObject({
+        amountHuman: "51.54",
+        asksFirst: true,
+        deposit: { amount: "50000000" },
+        status: { kind: "deposit-seen" },
+      });
+      expect(requests.get(FOUND)?.handoff).toEqual(askingHandoff(FOUND, FIXTURE_NOW));
+      expect(startFundings()).toEqual([
+        {
+          api: "startFunding",
+          payload: { sessionId: "dot-assethub:1/1", ...askingHandoff(FOUND, FIXTURE_NOW) },
+        },
+      ]);
+    });
+
+    it("a found deposit the buyer asked back stays, its account unread, until that account is read empty", async () => {
+      const requests = useRequestsStore();
+      let now = FIXTURE_NOW;
+      setRequestsClock(() => now);
+      await settleWithFind(requests);
+      chain.wholePct = 97n;
+      await requests.reconcile("boot");
+      await writeJobs({ "dot-assethub:1/1": waitingJob(FOUND, FIXTURE_NOW) });
+      await requests.reconcile("refresh");
+      // The worker stops the wait for the buyer.
+      await writeJobs({
+        "dot-assethub:1/1": {
+          ...waitingJob(FOUND, FIXTURE_NOW),
+          phase: "failed",
+          failure: "cancelled",
+        },
+      });
+      expect(await requests.stopJob(FOUND)).toBe(true);
+
+      now = FIXTURE_NOW + DAY;
+      chain.batches.length = 0;
+      await requests.reconcile("visible");
+
+      expect(requests.get(FOUND)).toMatchObject({ status: { kind: "failed", recoverable: true } });
+      expect(chain.batches[0]).toEqual(["stable"]);
+      expect(requests.get(requestRefOf("dot-assethub", 1, 2))).toBeUndefined();
+
+      // Trying again reads the account: the buyer moved the money out. The cent an earlier
+      // top-up left there in another token does not count.
+      chain.stray = { asset: "USDT", amount: 12_000n };
+      expect(await requests.retry(FOUND)).toBe(false);
+      expect(requests.get(FOUND)).toMatchObject({
+        status: { kind: "expired" },
+        depositTakenBackAt: now,
+      });
+      await requests.reconcile("refresh");
       expect(requests.get(FOUND)).toBeUndefined();
-      expect(startFundings()).toEqual([]);
-      expect(await host.read(FOUND_CHECK_KEY)).toBe(String(FIXTURE_NOW));
+    });
+
+    it("a found deposit left waiting past its deposit window is deleted, and asked again the next day", async () => {
+      const requests = useRequestsStore();
+      let now = FIXTURE_NOW;
+      setRequestsClock(() => now);
+      await settleWithFind(requests);
+      chain.wholePct = 97n;
+      await requests.reconcile("boot");
+      await writeJobs({
+        "dot-assethub:1/1": {
+          ...waitingJob(FOUND, FIXTURE_NOW),
+          phase: "failed",
+          failure: "expired",
+        },
+      });
+
+      now = FIXTURE_NOW + DAY;
+      await requests.reconcile("visible");
+
+      const SECOND = requestRefOf("dot-assethub", 1, 2);
+      expect(requests.get(FOUND)).toBeUndefined();
+      expect(requests.get(SECOND)).toMatchObject({ asksFirst: true, amountHuman: "51.54" });
+      expect(startFundings().at(-1)?.payload).toEqual({
+        sessionId: "dot-assethub:1/2",
+        ...askingHandoff(SECOND, now),
+      });
     });
 
     it("a find read again while its found deposit is open becomes nothing more", async () => {

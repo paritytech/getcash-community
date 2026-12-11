@@ -24,6 +24,7 @@ import {
 import { TIMELINE_CADENCE_MS } from "../../funding/timeline/timelines";
 import { TOP_UP_TIMELINE } from "../../funding/timeline/top-up-spec";
 import type { FundingTopUp } from "../../funding/top-ups";
+import { useFlowStore } from "../../stores/flow";
 import { useRequestsStore } from "../../stores/requests";
 import { useSessionStore } from "../../stores/session";
 import { currencyConfig } from "../../funding/config";
@@ -63,6 +64,7 @@ const emit = defineEmits<{
 }>();
 const session = useSessionStore();
 const requests = useRequestsStore();
+const flow = useFlowStore();
 
 const now = useFundingProgressClock(() =>
   requests.foregroundRecord !== null ? TIMELINE_CADENCE_MS : null,
@@ -300,7 +302,7 @@ const priceMoved = computed(() => {
   const record = requests.foregroundRecord;
   return record === null || timeline.value?.priceWait !== "choosing"
     ? undefined
-    : pricePrompt(record, session.heldDeposit);
+    : pricePrompt(record, flow.previewHeldDeposit ?? session.heldDeposit);
 });
 /** What the band asks of the buyer. A top-up in recovery is past its wait on the price. */
 const bandPrompt = computed(() => recovery.value ?? priceMoved.value);

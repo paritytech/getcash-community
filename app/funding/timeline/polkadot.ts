@@ -117,6 +117,8 @@ const DEPOSIT_DROPPED =
   "The network dropped your deposit and it hasn't come back yet. We'll keep watching and continue automatically.";
 
 const PRICE_MOVED = "Prices moved. Trying to match your quoted price.";
+/** Why a found deposit that asks first waits: the pool gives a deposit of its size too little. */
+export const LARGE_DEPOSIT = "This deposit is large for the market.";
 
 /** The worker worked more than `limitMs` since `since`, both on its working-time clock. */
 function workedPast(record: TopUpRecord, since: number | undefined, limitMs: number): boolean {
@@ -201,7 +203,7 @@ export function polkadotText(
         ),
       };
     case 3:
-      if (priceMoved) return { message: delay(PRICE_MOVED) };
+      if (priceMoved) return { message: delay(record.asksFirst ? LARGE_DEPOSIT : PRICE_MOVED) };
       return {
         message: psmRefused(record)
           ? delay("The conversion paused for a moment and will retry automatically")
