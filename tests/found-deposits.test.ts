@@ -248,18 +248,18 @@ describe("what becomes of a holding", () => {
     expect(delivered.map((receive) => isFind(receive, RULES))).toEqual([false, true, true, false]);
   });
 
-  it("converts by itself up to a 2% loss to its size, and asks above it", () => {
+  it("converts by itself up to a 1% loss to its size, and asks above it", () => {
     // A hundredth of it, 100, trades one for one.
     const held = holding("DOT", 10_000n);
 
-    expect(foundDeposit(held, POOL, worth(980_000_000n), [9_800n, 100n])).toEqual({
+    expect(foundDeposit(held, POOL, worth(990_000_000n), [9_900n, 100n])).toEqual({
       kind: "convert",
       held,
       route: POOL,
-      value: worth(980_000_000n),
+      value: worth(990_000_000n),
       fair: 1_000_000_000n,
     });
-    expect(foundDeposit(held, POOL, worth(979_900_000n), [9_799n, 100n])?.kind).toBe("ask");
+    expect(foundDeposit(held, POOL, worth(989_900_000n), [9_899n, 100n])?.kind).toBe("ask");
   });
 
   it("never asks on a fixed rate", () => {

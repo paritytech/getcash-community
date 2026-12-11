@@ -41,7 +41,7 @@ export const FOUND_CHECK_MS = 86_400_000;
 export const FOUND_CHECK_LIMIT = 1_000;
 /** The most of its value a holding may lose to its own size and still be converted unasked, in
  *  basis points. */
-export const FOUND_MAX_LOSS_BPS = 200n;
+export const FOUND_MAX_LOSS_BPS = 100n;
 /** One whole native: the amount its price is read for. */
 export const NATIVE_UNIT = 10n ** BigInt(TOKENS.PAS.decimals);
 
