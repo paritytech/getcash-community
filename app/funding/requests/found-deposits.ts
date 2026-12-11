@@ -1,6 +1,7 @@
 // The daily read of finished top-ups' accounts on Asset Hub, for money sent to one after its
-// top-up ended: which top-ups are read, what is asked of the chain for each, and what the answers
-// say each account holds. The rules alone: the store does the reading.
+// top-up ended: which top-ups are read, what is asked of the chain for each, what the answers
+// say each account holds, and which holdings become a top-up. The rules alone: the store does the
+// reading.
 
 import { TOKENS, type TokenSpec } from "@getsome/core";
 import {
@@ -8,9 +9,12 @@ import {
   directAssetName,
   MANUAL_SOURCE_IDS,
   MANUAL_SOURCES,
+  type ConversionRoute,
 } from "@getsome/funding";
 import type { AccountOnAh } from "~~/lib/coinage-live";
+import { cashToAmountInput } from "../../utils/cash";
 import type { RequestRef } from "../../utils/request-index";
+import { fundingAmountStatus, type FundingAmountRules } from "../selection";
 import {
   burnerAddressOf,
   conversionRouteOf,
@@ -23,6 +27,13 @@ import {
 export const FOUND_CHECK_MS = 86_400_000;
 /** The most accounts one read covers. */
 export const FOUND_CHECK_LIMIT = 1_000;
+/** The most of its value a holding may lose to its own size and still be converted unasked, in
+ *  basis points. */
+export const FOUND_MAX_LOSS_BPS = 200n;
+/** One whole native: the amount its price is read for. */
+export const NATIVE_UNIT = 10n ** BigInt(TOKENS.PAS.decimals);
+
+const NATIVE = directAssetName(TOKENS.PAS);
 
 type AssetToken = TokenSpec & { assetHubId: number };
 const isAssetToken = (token: TokenSpec): token is AssetToken => token.assetHubId !== undefined;
@@ -122,10 +133,73 @@ export function heldTokens(
   amounts: readonly bigint[],
 ): HeldToken[] {
   const stables = holdingsByAddress(reads, amounts);
-  const native = directAssetName(TOKENS.PAS);
   return topUps.flatMap(({ ref, address }, i) =>
-    [[native, accounts[i].free] as const, ...(stables.get(address) ?? [])]
+    [[NATIVE, accounts[i].free] as const, ...(stables.get(address) ?? [])]
       .filter(([, amount]) => amount > 0n)
       .map(([token, amount]) => ({ ref, address, token, amount })),
   );
+}
+
+/** A holding that becomes a top-up: one that converts by itself, or one that asks the user first
+ *  because its size costs it more than `FOUND_MAX_LOSS_BPS`. */
+export interface FoundDeposit {
+  kind: "convert" | "ask";
+  held: HeldToken;
+  route: ConversionRoute;
+  /** The CASH the holding delivers after its own fees, base units. */
+  receive: bigint;
+  /** The CASH it would deliver at the rate a hundredth of it gets, base units. `receive` on a
+   *  fixed-rate route. */
+  fair: bigint;
+}
+
+/** Where a CASH figure, base units, stands against the top-up bounds, as the keypad reads them. */
+const boundsStatus = (cash: bigint, rules: FundingAmountRules) =>
+  fundingAmountStatus(cashToAmountInput(cash, rules.decimals), rules).kind;
+
+/** Whether a holding's rough value reaches the top-up minimum: a stable at face value, its base
+ *  units being CASH's, and the native at `nativePrice`, the CASH `NATIVE_UNIT` buys. A stable
+ *  needs no price. */
+export function worthPricing(
+  held: HeldToken,
+  nativePrice: bigint | null,
+  rules: FundingAmountRules,
+): boolean {
+  const rough =
+    held.token === NATIVE ? (held.amount * (nativePrice ?? 0n)) / NATIVE_UNIT : held.amount;
+  return boundsStatus(rough, rules) !== "below-minimum";
+}
+
+/** Whether what a holding delivers is within the top-up bounds, both edges included. */
+export const isFind = (receive: bigint, rules: FundingAmountRules): boolean =>
+  boundsStatus(receive, rules) === "valid";
+
+/** The amounts whose pool quotes say what a holding's size costs it: all of it, and a hundredth. */
+export const sizeQuoteAmounts = (amount: bigint): [bigint, bigint] => [amount, amount / 100n];
+
+/** What becomes of a find. `quoted` is what the route's pools give for `sizeQuoteAmounts`, in
+ *  order, with none of the holding's own fees taken out; null on a fixed-rate route, which loses
+ *  nothing to size. The loss is how far the whole amount's rate falls short of the hundredth's.
+ *  Null when a pool has no price for either amount. */
+export function foundDeposit(
+  held: HeldToken,
+  route: ConversionRoute,
+  receive: bigint,
+  quoted: readonly (bigint | null)[] | null,
+): FoundDeposit | null {
+  if (quoted === null) return { kind: "convert", held, route, receive, fair: receive };
+  const [whole, hundredth] = sizeQuoteAmounts(held.amount);
+  const [wholeOut, hundredthOut] = quoted;
+  if (!wholeOut || !hundredthOut) return null;
+  // Each rate is out over in, cross-multiplied so that the two compare as integers.
+  const wholeRate = wholeOut * hundredth;
+  const fairRate = hundredthOut * whole;
+  const lost = fairRate - wholeRate;
+  return {
+    kind: lost * 10_000n > fairRate * FOUND_MAX_LOSS_BPS ? "ask" : "convert",
+    held,
+    route,
+    receive,
+    fair: lost > 0n ? (receive * fairRate) / wholeRate : receive,
+  };
 }

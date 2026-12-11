@@ -1,5 +1,6 @@
 // The rules of the daily read of finished top-ups' accounts: which top-ups it covers, what each
-// round asks of the chain, and what the answers say each account holds.
+// round asks of the chain, what the answers say each account holds, and what becomes of each
+// holding.
 
 import { describe, expect, it } from "vitest";
 import { TOKENS } from "@getsome/core";
@@ -8,9 +9,13 @@ import {
   finishedTopUps,
   flaggedTokenReads,
   FOUND_CHECK_LIMIT,
+  foundDeposit,
   heldTokens,
+  isFind,
   ownTokenReads,
+  worthPricing,
   type FinishedTopUp,
+  type HeldToken,
 } from "../app/funding/requests/found-deposits";
 import { migrateRecord } from "../app/funding/requests/migrate";
 import type { RequestRecord, TopUpRecord } from "../app/funding/requests/model";
@@ -180,5 +185,55 @@ describe("finished top-ups' accounts", () => {
         amount: 44_000_000n,
       },
     ]);
+  });
+});
+
+describe("what becomes of a holding", () => {
+  const RULES = { decimals: 2, minimum: "1", maximum: "5000" };
+  const POOL: ConversionRoute = { tier: "pool" };
+  const holding = (token: string, amount: bigint): HeldToken => ({
+    ref: requestRefOf("fixture", 1),
+    address: "account",
+    token,
+    amount,
+  });
+
+  it("is not priced under the minimum: a stable at face value, the native at its price", () => {
+    expect(worthPricing(holding("USDT", 12_000n), null, RULES)).toBe(false);
+    // Half a native at 2 CASH each is the minimum.
+    expect(worthPricing(holding("DOT", 5_000_000_000n), 2_000_000n, RULES)).toBe(true);
+    expect(worthPricing(holding("DOT", 4_999_999_999n), 2_000_000n, RULES)).toBe(false);
+  });
+
+  it("is a find from the minimum to the maximum, both included", () => {
+    const delivered = [990_000n, 1_000_000n, 5_000_000_000n, 5_000_010_000n];
+
+    expect(delivered.map((receive) => isFind(receive, RULES))).toEqual([false, true, true, false]);
+  });
+
+  it("converts by itself up to a 2% loss to its size, and asks above it", () => {
+    // A hundredth of it, 100, trades one for one.
+    const held = holding("DOT", 10_000n);
+
+    expect(foundDeposit(held, POOL, 980_000_000n, [9_800n, 100n])).toEqual({
+      kind: "convert",
+      held,
+      route: POOL,
+      receive: 980_000_000n,
+      fair: 1_000_000_000n,
+    });
+    expect(foundDeposit(held, POOL, 979_900_000n, [9_799n, 100n])?.kind).toBe("ask");
+  });
+
+  it("never asks on a fixed rate", () => {
+    const held = holding("USDT", 5_000_000_000n);
+
+    expect(foundDeposit(held, USDT_ROUTE, 4_999_990_000n, null)).toEqual({
+      kind: "convert",
+      held,
+      route: USDT_ROUTE,
+      receive: 4_999_990_000n,
+      fair: 4_999_990_000n,
+    });
   });
 });

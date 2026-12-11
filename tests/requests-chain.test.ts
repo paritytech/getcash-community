@@ -83,6 +83,8 @@ const { chain, worker, manager, lostRequestHandoff, log } = vi.hoisted(() => {
     batches: [] as string[][],
     /** Every batched read throws this, until the test clears it. */
     batchError: null as Error | null,
+    /** Every pricing of a holding throws this, until the test clears it. */
+    valueError: null as Error | null,
   };
   /** Burner subscriptions and chain-client evictions, all or Asset Hub's alone, in order. */
   const log: ("subscribe" | "evict" | "evict asset-hub")[] = [];
@@ -180,6 +182,14 @@ vi.mock("../lib/coinage-live", () => ({
   },
   ensureChainSubmitGrant: async () => {},
   chooseHostedRoute: async () => ({ tier: "pool" }),
+  quoteHeldDeposit: async (_deposit: unknown, amount: bigint) => {
+    if (chain.valueError !== null) throw chain.valueError;
+    return {
+      route: { tier: "pool" },
+      value: { receive: amount, remoteFeeBuffer: 0n, keepNativeForFees: 0n },
+    };
+  },
+  quotePoolOut: async (_route: unknown, amounts: readonly bigint[]) => [...amounts],
   createHostedCoinageWorld: async () => {
     throw new Error("no world is built here");
   },
@@ -336,6 +346,7 @@ describe("requests store: the chain step", () => {
     chain.holdings.clear();
     chain.batches.length = 0;
     chain.batchError = null;
+    chain.valueError = null;
     worker.available = true;
     worker.calls.length = 0;
     log.length = 0;
@@ -667,6 +678,20 @@ describe("requests store: the chain step", () => {
       chain.batches.length = 0;
       await requests.reconcile("visible");
       expect(chain.batches).toEqual([["native", "stable"], [`${USDT}:stable`]]);
+      expect(await host.read(FOUND_CHECK_KEY)).toBe(String(FIXTURE_NOW));
+    });
+
+    it("are read again on the next return after a holding that could not be valued", async () => {
+      const requests = useRequestsStore();
+      await settleTwo(requests);
+      chain.holdings.set(`${USDT}:stable`, 50_000_000n);
+      chain.valueError = new Error("people unreachable");
+
+      await requests.reconcile("boot");
+      expect(await host.read(FOUND_CHECK_KEY)).toBeNull();
+
+      chain.valueError = null;
+      await requests.reconcile("visible");
       expect(await host.read(FOUND_CHECK_KEY)).toBe(String(FIXTURE_NOW));
     });
   });

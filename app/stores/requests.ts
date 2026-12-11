@@ -14,13 +14,19 @@ import {
   type MeldClientLike,
   type MeldStatusResult,
 } from "@getsome/meld";
-import { depositWindowFor } from "../funding/config";
+import { depositWindowFor, fundingSelectorConfig } from "../funding/config";
 import {
   finishedTopUps,
   flaggedTokenReads,
   FOUND_CHECK_MS,
+  foundDeposit,
   heldTokens,
+  isFind,
+  NATIVE_UNIT,
   ownTokenReads,
+  sizeQuoteAmounts,
+  worthPricing,
+  type FoundDeposit,
   type HeldToken,
 } from "../funding/requests/found-deposits";
 import { migrateRecord } from "../funding/requests/migrate";
@@ -131,7 +137,7 @@ import {
 } from "../utils/request-index";
 import { sendHandoff, workerSessionId, type Finality } from "~~/lib/coinage";
 import { adapterFetch } from "~~/lib/adapter-fetch";
-import { FUNDING_CHAINS, sourceIdFor, sourcePairFor } from "~~/lib/config";
+import { directTokenNamed, FUNDING_CHAINS, sourceIdFor, sourcePairFor } from "~~/lib/config";
 import { isHosted } from "~~/lib/host-account";
 import type { StorageWorker } from "~~/lib/worker-rpc";
 import { devLog } from "~~/lib/log";
@@ -3080,10 +3086,12 @@ export const useRequestsStore = defineStore("requests", () => {
   /** Reconcile's daily step, hosted only, on boot and return: every finished top-up's account on
    *  Asset Hub is read for money sent to it since. Round one is two requests for all of them:
    *  each account's record, and its holding of the stable its top-up was paid in. Round two is
-   *  one more, every stable on the accounts round one flagged. Returns what the accounts hold, or
-   *  null when nothing was read. A read that fails or does not answer leaves
+   *  one more, every stable on the accounts round one flagged. Each holding is then valued,
+   *  cheapest test first, and nothing more is read for one whose rough value is under the top-up
+   *  minimum. Returns the holdings that become a top-up, or null when nothing was read. A read
+   *  that fails or does not answer, in either round or for any holding's value, leaves
    *  `getsome:found-check` as it was, so the next boot or return reads again. */
-  async function readFinishedTopUps(reason: string, now: number): Promise<HeldToken[] | null> {
+  async function readFinishedTopUps(reason: string, now: number): Promise<FoundDeposit[] | null> {
     if (sandboxed.value) return null;
     if (!isHosted()) return null;
     if (reason !== "boot" && reason !== "visible") return null;
@@ -3091,7 +3099,8 @@ export const useRequestsStore = defineStore("requests", () => {
     if (checked.length === 0) return null;
     const store = await getRecordStorage();
     if (now - parseFoundCheck(await store.read(FOUND_CHECK_KEY)) < FOUND_CHECK_MS) return null;
-    const { readAccountsOnAh, readAssetBalancesOnAh } = await import("~~/lib/coinage-live");
+    const { quoteHeldDeposit, quotePoolOut, readAccountsOnAh, readAssetBalancesOnAh } =
+      await import("~~/lib/coinage-live");
 
     const ownReads = ownTokenReads(checked);
     const roundOne = await bounded("finished top-ups read", PROBE_BOUND_MS, () =>
@@ -3119,17 +3128,67 @@ export const useRequestsStore = defineStore("requests", () => {
       [...ownReads, ...flaggedReads],
       [...ownAmounts, ...roundTwo.value],
     );
+
+    const rules = fundingSelectorConfig.amount;
+    const read = async <T>(label: string, work: () => Promise<T>): Promise<T> => {
+      const outcome = await bounded(label, PROBE_BOUND_MS, work);
+      if (!outcome.ok) throw new Error(outcome.reason);
+      return outcome.value;
+    };
+    // Read once, for the first native holding, and shared by the rest.
+    let nativePrice: Promise<bigint | null> | undefined;
+    const priceOfNative = () =>
+      (nativePrice ??= read("native price read", async () => {
+        const [price] = await quotePoolOut({ tier: "pool" }, [NATIVE_UNIT]);
+        return price;
+      }));
+    const judge = async (holding: HeldToken): Promise<FoundDeposit | null> => {
+      const { address, amount, token } = holding;
+      const deposit = directTokenNamed(token)?.deposit;
+      if (deposit === undefined) return null;
+      const price = deposit === "native" ? await priceOfNative() : null;
+      if (!worthPricing(holding, price, rules)) return null;
+      const { route, value } = await read("value read", () =>
+        quoteHeldDeposit(deposit, amount, address),
+      );
+      if (value === null || !isFind(value.receive, rules)) return null;
+      const quoted =
+        route.tier === "pool"
+          ? await read("size read", () => quotePoolOut(route, sizeQuoteAmounts(amount)))
+          : null;
+      return foundDeposit(holding, route, value.receive, quoted);
+    };
+
+    const found: FoundDeposit[] = [];
+    const decisions: string[] = [];
+    let complete = true;
+    for (const holding of held) {
+      const line = `${requestRefKey(holding.ref)} ${holding.amount} ${holding.token}`;
+      try {
+        const find = await judge(holding);
+        if (find === null) {
+          decisions.push(`${line}: ignore`);
+        } else {
+          found.push(find);
+          decisions.push(`${line}: ${find.kind}, receive ${find.receive}, fair ${find.fair}`);
+        }
+      } catch (e) {
+        complete = false;
+        devLog("requests", `${line}: not valued: ${messageOf(e)}`, undefined, "warn");
+      }
+    }
     devLog(
       "requests",
       `finished top-ups read: ${checked.length} accounts, ${held.length} token balances`,
-      held.map(({ ref, token, amount }) => `${requestRefKey(ref)} ${amount} ${token}`),
+      decisions,
     );
+    if (!complete) return found;
     try {
       await store.write(FOUND_CHECK_KEY, String(now));
     } catch (e) {
       devLog("requests", `found check write failed: ${messageOf(e)}`, undefined, "warn");
     }
-    return held;
+    return found;
   }
 
   /** Reconcile step 6: the worker is handed every open request it lost, off screen only. The

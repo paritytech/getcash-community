@@ -2050,25 +2050,8 @@ export const useSessionStore = defineStore("session", () => {
         mismatch === undefined ? conversionRouteOf(record) : await routeForMismatch(record);
       let value: DepositValue | null = null;
       if (route !== null) {
-        const [{ connectChain, ASSET_HUB, PEOPLE }, funding] = await Promise.all([
-          import("~~/lib/host-chain"),
-          import("@getsome/funding"),
-        ]);
-        try {
-          value = await funding.quoteDepositValue({
-            ahClient: await connectChain(ASSET_HUB),
-            peopleClient: await connectChain(PEOPLE),
-            underlyingAssetId: funding.PASEO_UNDERLYING_ASSET_ID,
-            peopleParaId: funding.PASEO_PEOPLE_PARA_ID,
-            probeAddress: record.deposit!.address,
-            route,
-            deposit: BigInt(amount),
-            slippagePct: funding.directSlippagePct(route),
-          });
-        } catch (e) {
-          // A deposit the pool cannot price is an answer, as one below its fees is.
-          if (!(e instanceof funding.DepositUnpricedError)) throw e;
-        }
+        const { quoteHostedDeposit } = await import("~~/lib/coinage-live");
+        value = await quoteHostedDeposit(route, BigInt(amount), record.deposit!.address);
       }
       if (foregroundOffer.value?.key === key) {
         mismatchPrice.value = { key, at: Date.now(), route, value };

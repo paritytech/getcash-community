@@ -15,13 +15,21 @@ import {
   type ConversionRoute,
   DEFAULT_KEEP_NATIVE_FOR_FEES,
   DEFAULT_REMOTE_FEE_BUFFER,
+  DepositUnpricedError,
   depositTokenOf,
+  directSlippagePct,
+  discoverPools,
   isStablePoolRoute,
   PASEO_PEOPLE_PARA_ID,
   PASEO_UNDERLYING_ASSET_ID,
+  quoteDepositValue,
+  quoteNativeOut,
+  quoteUnderlyingOut,
   rankRoutes,
   recordedRoute,
+  STABLE_TOKENS,
   type DepositAsset,
+  type DepositValue,
   type FundingStep,
 } from "@getsome/funding";
 import {
@@ -363,6 +371,64 @@ export async function rankMeldRoutes(
 /** Asset Hub's typed API, which the routing rule reads the PSM through. */
 async function routeApi() {
   return (await connectChain(ASSET_HUB)).getTypedApi(paseo_next_v2);
+}
+
+/** What `amount` of a route's token already on `address` delivers as CASH after its own fees,
+ *  priced live. Null when there is nothing to convert: it does not cover its fees, or the pool
+ *  has no price for it. */
+export async function quoteHostedDeposit(
+  route: ConversionRoute,
+  amount: bigint,
+  address: string,
+): Promise<DepositValue | null> {
+  try {
+    return await quoteDepositValue({
+      ahClient: await connectChain(ASSET_HUB),
+      peopleClient: await connectChain(PEOPLE),
+      underlyingAssetId: PASEO_UNDERLYING_ASSET_ID,
+      peopleParaId: PASEO_PEOPLE_PARA_ID,
+      probeAddress: address,
+      route,
+      deposit: amount,
+      slippagePct: directSlippagePct(route),
+    });
+  } catch (e) {
+    if (!(e instanceof DepositUnpricedError)) throw e;
+    return null;
+  }
+}
+
+/** A token already on `address`, priced as a new top-up paid in it would be: the route a fresh
+ *  quote gives the token and amount, and what they deliver on it, as `quoteHostedDeposit` has
+ *  it. */
+export async function quoteHeldDeposit(
+  deposit: DepositAsset,
+  amount: bigint,
+  address: string,
+): Promise<{ route: ConversionRoute; value: DepositValue | null }> {
+  const route = await chooseHostedRoute(amount, deposit);
+  return { route, value: await quoteHostedDeposit(route, amount, address) };
+}
+
+/** The CASH a pool route's exchanges give for each amount of its token, in the order asked, with
+ *  none of a deposit's own fees taken out: one exchange for the native, two for a stable. Null
+ *  where a pool has no price for the amount. */
+export async function quotePoolOut(
+  route: Extract<ConversionRoute, { tier: "pool" }>,
+  amounts: readonly bigint[],
+): Promise<(bigint | null)[]> {
+  const api = await routeApi();
+  const [pool, stablePool] = await discoverPools(api, [
+    PASEO_UNDERLYING_ASSET_ID,
+    ...(isStablePoolRoute(route) ? [STABLE_TOKENS[route.external].assetHubId] : []),
+  ]);
+  return Promise.all(
+    amounts.map(async (amount) => {
+      const native =
+        stablePool === undefined ? amount : await quoteNativeOut(api, stablePool, amount);
+      return native === null ? null : quoteUnderlyingOut(api, pool, native);
+    }),
+  );
 }
 
 /** The funded session over the real host seams; budget sized live for the route's tier. */
