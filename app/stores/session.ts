@@ -637,6 +637,7 @@ export const useSessionStore = defineStore("session", () => {
     tradeN?: number,
     rail?: FundingRail,
     sourceId?: SourceId,
+    round?: number,
   ): Promise<HostedCoinageWorld | null> {
     // No account lookup: the burner comes from the host's entropy root and the claim credits
     // whoever the host authenticated.
@@ -652,6 +653,7 @@ export const useSessionStore = defineStore("session", () => {
         amount: amountBase.value as bigint,
         // A re-opened request's own number; a new one's is the free number the quote reserved.
         ...(tradeN === undefined ? {} : { tradeN }),
+        ...(round === undefined ? {} : { round }),
         staleFlowMs,
         route,
         // The fiat route injects a Meld rail and its source id; the crypto route leaves both unset.
@@ -667,7 +669,7 @@ export const useSessionStore = defineStore("session", () => {
         },
       }),
     );
-    claimRef = requestRefOf(world.sourceId, world.tradeN);
+    claimRef = requestRefOf(world.sourceId, world.tradeN, round);
     if (epoch !== quoteEpoch) {
       world.dispose();
       return null;
@@ -1597,7 +1599,7 @@ export const useSessionStore = defineStore("session", () => {
       undefined,
       "warn",
     );
-    void cancelWorkerJob(workerSessionId(ref.sourceId, ref.tradeN));
+    void cancelWorkerJob(workerSessionId(ref));
     void reconcileBackground(); // drops the row
     return true;
   }
@@ -1798,6 +1800,7 @@ export const useSessionStore = defineStore("session", () => {
         record.tradeN,
         undefined,
         record.sourceId as SourceId | undefined,
+        ref.round,
       );
       if (!world) {
         // No world, so no lookup will run: the screen may judge the details for itself again.
@@ -2170,7 +2173,7 @@ export const useSessionStore = defineStore("session", () => {
       // The worker's refusal comes back as a thrown error.
       const { getStorageWorkerManager } = await import("~~/lib/worker-rpc");
       await getStorageWorkerManager().call("amendFunding", {
-        sessionId: workerSessionId(record.ref.sourceId, record.ref.tradeN),
+        sessionId: workerSessionId(record.ref),
         ...next,
       });
       const amountHuman = fmtCash(price.value.receive);

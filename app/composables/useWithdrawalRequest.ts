@@ -455,7 +455,7 @@ export function useWithdrawalRequest() {
       const { getStorageWorkerManager } = await import("~~/lib/worker-rpc");
       await live.sendWithdrawHandoff(
         getStorageWorkerManager(),
-        workerSessionId(ref.sourceId, ref.tradeN),
+        workerSessionId(ref),
         record.handoff,
       );
     } catch (e) {
@@ -605,7 +605,7 @@ export function useWithdrawalRequest() {
     }
     const { getStorageWorkerManager } = await import("~~/lib/worker-rpc");
     void live
-      .cancelWithdrawJob(getStorageWorkerManager(), workerSessionId(sourceId, ref.tradeN))
+      .cancelWithdrawJob(getStorageWorkerManager(), workerSessionId(ref))
       .catch((e: unknown) => {
         devLog(
           "withdraw",
@@ -625,7 +625,7 @@ export function useWithdrawalRequest() {
     const live = await import("~~/lib/withdraw-live");
     const { getStorageWorkerManager } = await import("~~/lib/worker-rpc");
     const worker = getStorageWorkerManager();
-    await live.skipWithdrawRail(worker, workerSessionId(record.ref.sourceId ?? "", ref.tradeN));
+    await live.skipWithdrawRail(worker, workerSessionId(ref));
     live.nudgeWithdrawTicks(worker);
   }
 

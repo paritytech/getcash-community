@@ -787,15 +787,13 @@ function saleReadingOf(result: MeldStatusResult): MeldSaleReading {
   };
 }
 
-/** The ref a worker session id names (`<sourceId>:<tradeN>`), or null for anything else. */
+/** The ref a worker session id names (`<sourceId>:<tradeN>`, then the round's suffix), or null
+ *  for anything else. */
 function refOfSessionId(sessionId: string): RequestRef | null {
   const separator = sessionId.lastIndexOf(":");
   if (separator <= 0) return null;
-  const tail = sessionId.slice(separator + 1);
-  if (!/^\d+$/.test(tail)) return null;
-  const tradeN = Number(tail);
-  if (!Number.isSafeInteger(tradeN) || tradeN < 1) return null;
-  return requestRefOf(sessionId.slice(0, separator), tradeN);
+  // What follows the source id is written as it is in a ref's key.
+  return parseRequestRefKey(`${sessionId.slice(0, separator)}#${sessionId.slice(separator + 1)}`);
 }
 
 /** The rail's deposit deadline on the job, or null when the rail gave none. */
@@ -1137,7 +1135,7 @@ export const useRequestsStore = defineStore("requests", () => {
   async function hasTrace(sourceId: string, n: number): Promise<boolean> {
     if (has(requestRefOf(sourceId, n))) return true;
     const jobs = isWithdrawSourceId(sourceId) ? await readWithdrawJobs() : await readWorkerJobs();
-    return jobs[workerSessionId(sourceId, n)] !== undefined;
+    return jobs[workerSessionId({ sourceId, tradeN: n })] !== undefined;
   }
 
   function setEntry(key: RequestKey, entry: RequestEntry): void {
@@ -1318,7 +1316,7 @@ export const useRequestsStore = defineStore("requests", () => {
     const key = requestRefKey(ref);
     try {
       const { getStorageWorkerManager } = await import("~~/lib/worker-rpc");
-      const sessionId = workerSessionId(effectiveSourceId(ref), ref.tradeN);
+      const sessionId = workerSessionId(ref);
       await sendHandoff(getStorageWorkerManager(), sessionId, record.handoff);
       patchEntry(key, ({ handoffError: _cleared, ...sent }) => sent);
     } catch (e) {
@@ -1422,7 +1420,7 @@ export const useRequestsStore = defineStore("requests", () => {
     const observed: Promise<void>[] = [];
     for (const record of records.value) {
       const { ref } = record;
-      const sessionId = workerSessionId(effectiveSourceId(ref), ref.tradeN);
+      const sessionId = workerSessionId(ref);
       known.add(sessionId);
       if (!followsWorker(record)) continue;
       observed.push(observe(ref, jobObservation(record, blobs, sessionId, now)));
@@ -1881,9 +1879,7 @@ export const useRequestsStore = defineStore("requests", () => {
       });
       return "refused";
     }
-    const job = jobs.ok
-      ? jobs.value[workerSessionId(effectiveSourceId(ref), ref.tradeN)]
-      : undefined;
+    const job = jobs.ok ? jobs.value[workerSessionId(ref)] : undefined;
     if (job) {
       const view = jobView(job);
       if (jobHasFunds(view)) {
@@ -1905,7 +1901,7 @@ export const useRequestsStore = defineStore("requests", () => {
    *  submitted, and the deposit is the buyer's to move. False when a conversion is out, which the
    *  worker leaves running. Throws when the worker did not answer or its job could not be read. */
   async function stopJob(ref: RequestRef): Promise<boolean> {
-    const sessionId = workerSessionId(effectiveSourceId(ref), ref.tradeN);
+    const sessionId = workerSessionId(ref);
     const { getStorageWorkerManager } = await import("~~/lib/worker-rpc");
     await getStorageWorkerManager().call("cancelFunding", { sessionId });
     // The worker stores the job before it answers.
@@ -1963,7 +1959,7 @@ export const useRequestsStore = defineStore("requests", () => {
     ) {
       return false;
     }
-    const sessionId = workerSessionId(effectiveSourceId(ref), ref.tradeN);
+    const sessionId = workerSessionId(ref);
     const jobs = await readWorkerJobs();
     const job = jobs[sessionId];
     const confirmedByJob =
@@ -2281,11 +2277,7 @@ export const useRequestsStore = defineStore("requests", () => {
         import("~~/lib/worker-rpc"),
         import("~~/lib/withdraw-live"),
       ]);
-      await tell(
-        live,
-        getStorageWorkerManager(),
-        workerSessionId(effectiveSourceId(ref), ref.tradeN),
-      );
+      await tell(live, getStorageWorkerManager(), workerSessionId(ref));
       patchEntry(key, ({ handoffError: _cleared, ...sent }) => sent);
       return true;
     } catch (e) {
@@ -2832,7 +2824,7 @@ export const useRequestsStore = defineStore("requests", () => {
             "warn",
           );
           if (record.status.kind === "cancelled") {
-            const sessionId = workerSessionId(effectiveSourceId(ref), ref.tradeN);
+            const sessionId = workerSessionId(ref);
             await observe(ref, jobObservation(record, blobs, sessionId, now));
           }
           return;
@@ -2902,7 +2894,7 @@ export const useRequestsStore = defineStore("requests", () => {
     /** The worker's job for `ref` as this pass read it: the fact the hand-off step acts on for a
      *  record the worker step did not follow. */
     function observeJob(ref: RequestRef): Promise<void> {
-      const job = jobs[workerSessionId(effectiveSourceId(ref), ref.tradeN)];
+      const job = jobs[workerSessionId(ref)];
       return observe(ref, { source: "worker", at: now, job: job ? jobView(job) : null });
     }
 
@@ -3009,7 +3001,7 @@ export const useRequestsStore = defineStore("requests", () => {
         if (has(requestRefOf(sourceId, n))) continue;
         // A legacy record of the crypto rail's own source sits under the bare ref.
         if (sourceId === CRYPTO_SOURCE_ID && has({ tradeN: n })) continue;
-        if (jobs[workerSessionId(sourceId, n)]) continue;
+        if (jobs[workerSessionId({ sourceId, tradeN: n })]) continue;
         const seen = probed[sourceId]?.[String(n)];
         if (
           seen !== undefined &&
@@ -3275,7 +3267,7 @@ export const useRequestsStore = defineStore("requests", () => {
       lost.map(async ({ record, reason }) => {
         const { ref } = record;
         const key = requestRefKey(ref);
-        const sessionId = workerSessionId(effectiveSourceId(ref), ref.tradeN);
+        const sessionId = workerSessionId(ref);
         try {
           if (isWithdrawal(record)) {
             // The withdrawal's record always carries its hand-off; an expired job gets a fresh

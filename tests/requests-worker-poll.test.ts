@@ -31,6 +31,7 @@ import {
   serializeRequestIndex,
   type RequestRef,
 } from "../app/utils/request-index";
+import { workerSessionId } from "../lib/coinage";
 import {
   awaitingDepositCryptoRecord,
   FIXTURE_NOW,
@@ -403,6 +404,34 @@ describe("requests store: the worker poll", () => {
       },
     });
     expect(row).not.toHaveProperty("quote");
+  });
+
+  it("a top-up with a round follows the job under its own id, beside the first on its key", async () => {
+    const round = { ...AWAITING_REF, round: 1 };
+    expect(workerSessionId(AWAITING_REF)).toBe("dot-assethub:3");
+    expect(workerSessionId({ tradeN: 3 })).toBe("dot-assethub:3");
+    expect(workerSessionId(round)).toBe("dot-assethub:3/1");
+    const claim = { phase: "claimed" as const, amount: "25250000", at: FIXTURE_NOW, attempts: 1 };
+    await seed(
+      [awaitingDepositCryptoRecord],
+      JSON.stringify({
+        "dot-assethub:3": AWAITING_JOB,
+        "dot-assethub:3/1": doneJob(AWAITING_JOB, FIXTURE_NOW, claim),
+        // A withdrawal's leftover job names no top-up.
+        "wd:dot-assethub:3/residue": AWAITING_JOB,
+      }),
+    );
+    const requests = useRequestsStore();
+    await requests.reconcile("boot");
+
+    expect(requests.get(round)).toMatchObject({ ref: round, status: { kind: "settled" } });
+    expect(requests.get(AWAITING_REF)).toMatchObject({ status: { kind: "awaiting-deposit" } });
+    expect(await stored(round)).toMatchObject({ ref: round, claimed: claim.amount });
+    expect(await stored(AWAITING_REF)).not.toHaveProperty("claimed");
+    expect(parseRequestIndex(await host.storage.read(REQUEST_INDEX_KEY))).toEqual([
+      round,
+      AWAITING_REF,
+    ]);
   });
 
   it("poll stops when every entry is settled", async () => {

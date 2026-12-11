@@ -118,4 +118,23 @@ describe("a world's claim progress", () => {
     expect(requests.get(first)?.claimed).toBe("102000000");
     expect(requests.get(second)?.claimed).toBeUndefined();
   });
+
+  it("lands on the top-up with a round, not the first on its key", async () => {
+    const first = refOf(awaitingDepositCryptoRecord);
+    const round = { ...first, round: 1 };
+    const storage = createMemoryKeyedStorage();
+    setRecordStorage(storage);
+    await storage.write(requestKey(first), JSON.stringify(awaitingDepositCryptoRecord));
+    await storage.write(requestKey(round), JSON.stringify(awaitingDepositCryptoRecord));
+    await storage.write(REQUEST_INDEX_KEY, serializeRequestIndex([first, round]));
+    const session = useSessionStore();
+    const requests = useRequestsStore();
+
+    expect(await session.openRequest(round)).toBe(true);
+    progress.get(round.tradeN)!("crediting", 102_000_000n);
+    await settle(() => requests.get(round)?.claimed !== undefined);
+
+    expect(requests.get(round)?.claimed).toBe("102000000");
+    expect(requests.get(first)?.claimed).toBeUndefined();
+  });
 });

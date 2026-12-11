@@ -63,6 +63,7 @@ import {
   type Harness,
 } from "@getsome/testing";
 import type { WorkerHandoffPayload } from "../app/funding/requests/model";
+import { roundSuffix, type RequestRef } from "../app/utils/request-index";
 import { devLog } from "./log";
 
 const PURSE_BALANCE_TIMEOUT_MS = 10_000;
@@ -817,8 +818,8 @@ export type ParityDeriveEntropy = (
 export const DEFAULT_SOURCE_ID = "dot-assethub" as const;
 
 /** The id a funding session is handed to the worker under, and the key of the worker's job. */
-export function workerSessionId(sourceId: string | undefined, tradeN: number): string {
-  return `${sourceId ?? DEFAULT_SOURCE_ID}:${tradeN}`;
+export function workerSessionId(ref: RequestRef): string {
+  return `${ref.sourceId ?? DEFAULT_SOURCE_ID}:${ref.tradeN}${roundSuffix(ref)}`;
 }
 
 /** Storage key for the worker's jobs in the shared product storage. */
@@ -990,6 +991,9 @@ export async function createCoinageSession(
     deriveEntropy: ParityDeriveEntropy;
     /** The product's worker: the only driver of this session's funding and claim. */
     worker: WorkerLike;
+    /** A re-opened request's round, when it has one: part of its worker job's id, never of its
+     *  burner. */
+    round?: number;
     /** The conversion tier, decided once by the caller before the rail was built and frozen into
      *  the hand-off here. This world takes no part in the decision. */
     route: ConversionRoute;
@@ -1127,6 +1131,7 @@ export async function createCoinageSession(
 
   // Set on dispose: ends the worker poll and the settle wait for this session.
   const stop = { aborted: false };
+  const sessionId = workerSessionId({ sourceId: args.sourceId, tradeN, round: args.round });
 
   const session = createPayment({
     // The burner is its own recipient; core uses this only to key the flow slot and the claim
@@ -1137,8 +1142,7 @@ export async function createCoinageSession(
       onProgress: args.onClaimProgress,
       burnerAddress: burnerKey.address,
       // Same session id the hand-off uses.
-      readWorkerClaim: () =>
-        readWorkerClaim(args.hostLocalStorage, workerSessionId(args.sourceId, tradeN)),
+      readWorkerClaim: () => readWorkerClaim(args.hostLocalStorage, sessionId),
       stop,
     }),
     deriveKey,
@@ -1207,7 +1211,7 @@ export async function createCoinageSession(
         // reads the job back.
         await runFundingViaWorker({
           worker: args.worker,
-          sessionId: workerSessionId(args.sourceId, tradeN),
+          sessionId,
           handoff: { ...(await handoffPayload()) },
           stop,
           hooks,

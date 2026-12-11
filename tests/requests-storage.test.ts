@@ -5,6 +5,7 @@ import {
   createHostKeyedStorage,
   createMemoryKeyedStorage,
   createWebKeyedStorage,
+  requestKey,
   type HostStorageLike,
   type KeyedStorage,
   type WebStorageLike,
@@ -61,5 +62,15 @@ describe("request record storage", () => {
       clear: async () => {},
     });
     expect(await storage.read("getsome:requests")).toBeNull();
+  });
+
+  it("keys a record on its source and number, then its round when it has one", () => {
+    expect(requestKey({ sourceId: "dot-assethub", tradeN: 7 })).toBe(
+      "getsome:request:dot-assethub:7",
+    );
+    expect(requestKey({ sourceId: "dot-assethub", tradeN: 7, round: 1 })).toBe(
+      "getsome:request:dot-assethub:7/1",
+    );
+    expect(requestKey({ tradeN: 7, round: 1 })).toBe("getsome:request:7/1");
   });
 });

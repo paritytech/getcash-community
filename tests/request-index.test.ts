@@ -55,6 +55,33 @@ describe("request index", () => {
       { tradeN: 1 },
     ]);
   });
+
+  it("writes a round only for a ref that has one, after the higher rounds on its key", () => {
+    const first = { sourceId: "meld-card", tradeN: 3 };
+    expect(
+      serializeRequestIndex([first, { tradeN: 7 }, { ...first, round: 1 }, { ...first, round: 2 }]),
+    ).toBe(
+      '[{"tradeN":7},{"sourceId":"meld-card","tradeN":3,"round":2},' +
+        '{"sourceId":"meld-card","tradeN":3,"round":1},{"sourceId":"meld-card","tradeN":3}]',
+    );
+  });
+
+  it("keeps a round's entry beside the first on its key, de-duped by round too", () => {
+    const first = { sourceId: "dot-assethub", tradeN: 2 };
+    const round = { ...first, round: 1 };
+    expect(parseRequestIndex(serializeRequestIndex([round, first, round]))).toEqual([round, first]);
+    expect(
+      parseRequestIndex(JSON.stringify([first, round, { tradeN: 2, round: 1 }, round])),
+    ).toEqual([round, { tradeN: 2, round: 1 }, first]);
+  });
+
+  it("reads a round that is not a whole number from 1 as none", () => {
+    expect(
+      parseRequestIndex(
+        '[{"tradeN":3,"round":0},{"tradeN":2,"round":1.5},{"tradeN":1,"round":"1"}]',
+      ),
+    ).toStrictEqual([{ tradeN: 3 }, { tradeN: 2 }, { tradeN: 1 }]);
+  });
 });
 
 describe("request ref keys", () => {
@@ -74,11 +101,25 @@ describe("request ref keys", () => {
     expect(parseRequestRefKey("7")).toBeNull();
   });
 
-  it("compares refs by both parts", () => {
+  it("ends a key with the round of a ref that has one, and parses it back", () => {
+    const round = { sourceId: "meld-card", tradeN: 3, round: 1 };
+    expect(requestRefOf("meld-card", 3, 1)).toEqual(round);
+    expect(requestRefKey(round)).toBe("meld-card#3/1");
+    expect(requestRefKey({ tradeN: 7, round: 2 })).toBe("#7/2");
+    expect(parseRequestRefKey("meld-card#3/1")).toEqual(round);
+    expect(parseRequestRefKey("#7/2")).toEqual({ tradeN: 7, round: 2 });
+    expect(parseRequestRefKey("meld-card#3/0")).toBeNull();
+    expect(parseRequestRefKey("meld-card#3/")).toBeNull();
+    expect(parseRequestRefKey("meld-card#3/residue")).toBeNull();
+  });
+
+  it("compares refs by every part", () => {
     expect(sameRequestRef({ tradeN: 1 }, { tradeN: 1 })).toBe(true);
     expect(sameRequestRef({ sourceId: "meld-card", tradeN: 1 }, { tradeN: 1 })).toBe(false);
     expect(
       sameRequestRef({ sourceId: "meld-card", tradeN: 1 }, { sourceId: "dot-assethub", tradeN: 1 }),
     ).toBe(false);
+    expect(sameRequestRef({ tradeN: 1, round: 1 }, { tradeN: 1, round: 1 })).toBe(true);
+    expect(sameRequestRef({ tradeN: 1, round: 1 }, { tradeN: 1 })).toBe(false);
   });
 });
