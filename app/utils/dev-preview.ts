@@ -297,6 +297,8 @@ interface PreviewRequest {
 interface PreviewRecordOptions {
   sourceId: SourceId;
   tradeN: number;
+  /** The request's round, which makes it a found deposit. */
+  round?: number;
   /** CASH asked for. */
   amountHuman: string;
   startedAt: number;
@@ -317,7 +319,11 @@ interface PreviewRecordOptions {
 /** A request awaiting its deposit, as `persistActiveFlow` writes it. */
 function previewRecord(opts: PreviewRecordOptions, now: number): TopUpRecord {
   const { sourceId, startedAt } = opts;
-  const ref: RequestRef = { sourceId, tradeN: opts.tradeN };
+  const ref: RequestRef = {
+    sourceId,
+    tradeN: opts.tradeN,
+    ...(opts.round === undefined ? {} : { round: opts.round }),
+  };
   const expiresAt = opts.deposit?.expiresAt ?? 0;
   const display = DISPLAY[sourceId];
   return {
@@ -917,6 +923,8 @@ interface RunningTopUp {
    */
   delayed?: boolean;
   startedMinutesAgo?: number;
+  /** The request's round, which makes it a found deposit. */
+  round?: number;
 }
 
 /**
@@ -944,6 +952,7 @@ async function seedRunningTopUps(
       foreground: false,
       amountHuman: row.amount,
       startedMinutesAgo: row.startedMinutesAgo ?? 12,
+      ...(row.round === undefined ? {} : { round: row.round }),
       ...(quote === undefined ? {} : { quote }),
       ...(route === "crypto"
         ? {}
@@ -1597,6 +1606,13 @@ export const SCENES: Scene[] = [
     name: "top-up / list: adding",
     apply: topUpList({
       running: [{ sourceId: CRYPTO_SOURCE_ID, amount: "50", stage: "adding" }],
+    }),
+  },
+  {
+    // Money found on a finished top-up's account, converting by itself: the card names it.
+    name: "top-up / list: found deposit",
+    apply: topUpList({
+      running: [{ sourceId: CRYPTO_SOURCE_ID, amount: "50", stage: "converting", round: 1 }],
     }),
   },
   {

@@ -17,6 +17,7 @@ import {
 } from "../app/funding/requests/storage";
 import { useRequestsStore } from "../app/stores/requests";
 import { requestRefOf, serializeRequestIndex } from "../app/utils/request-index";
+import { workerSessionId } from "../lib/coinage";
 import { awaitingDepositCryptoRecord, FIXTURE_NOW, fixtureWorkerJobs } from "./fixtures/requests";
 
 vi.mock("../lib/host-account", () => ({ isHosted: () => true }));
@@ -72,17 +73,17 @@ function fakeWebStorage(): WebStorageLike {
   };
 }
 
-/** The top-up as stored, with its job in the trap and the fee sized. */
-async function seedTrapped() {
+/** The top-up as stored under `ref`, with its job in the trap and the fee sized. */
+async function seedTrapped(ref = REF) {
   const storage = createMemoryKeyedStorage();
   setRecordStorage(storage);
-  await storage.write(requestKey(REF), JSON.stringify(awaitingDepositCryptoRecord));
-  await storage.write(REQUEST_INDEX_KEY, serializeRequestIndex([REF]));
+  await storage.write(requestKey(ref), JSON.stringify(awaitingDepositCryptoRecord));
+  await storage.write(REQUEST_INDEX_KEY, serializeRequestIndex([ref]));
   const job = fixtureWorkerJobs["dot-assethub:3"]!;
   await storage.write(
     WORKER_JOBS_KEY,
     JSON.stringify({
-      "dot-assethub:3": {
+      [workerSessionId(ref)]: {
         ...job,
         phase: "recovering",
         lastTickAt: at(2),
@@ -199,6 +200,22 @@ describe("requests store: a trapped top-up's fee, hosted", () => {
     expect(asked).toHaveBeenCalledTimes(5);
     expect(asked.mock.calls[4]![0]).toMatchObject({ idHex: recoveryPaymentIdFor(CLAIMER, 2) });
     expect(payment()).toMatchObject({ attempt: 2, status: "processing" });
+  });
+
+  it("asks for a found deposit's fee under ids no earlier top-up on its account used", async () => {
+    const found = requestRefOf("dot-assethub", 3, 2);
+    await seedTrapped(found);
+    const requests = useRequestsStore();
+    await requests.reconcile("boot");
+    expect(requests.get(found)?.status).toMatchObject({ kind: "recovering" });
+
+    expect(await requests.requestRecoveryPayment(found)).toEqual({ ok: true });
+    await settle();
+
+    expect(asked.mock.calls[0]![0]).toMatchObject({
+      idHex: recoveryPaymentIdFor(CLAIMER, 2_000_000),
+    });
+    expect((requests.get(found) as TopUpRecord).recovery?.payment).toMatchObject({ attempt: 0 });
   });
 
   it("polls the host for the fee's payment while the top-up is on screen and its word is pending", async () => {

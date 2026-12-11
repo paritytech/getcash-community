@@ -1,7 +1,7 @@
 // The daily read of finished top-ups' accounts on Asset Hub, for money sent to one after its
 // top-up ended: which top-ups are read, what is asked of the chain for each, what the answers
-// say each account holds, and which holdings become a top-up. The rules alone: the store does the
-// reading.
+// say each account holds, which holdings become a top-up, and the top-up each becomes. The rules
+// alone: the store does the reading and the writing.
 
 import { TOKENS, type TokenSpec } from "@getsome/core";
 import {
@@ -10,18 +10,28 @@ import {
   MANUAL_SOURCE_IDS,
   MANUAL_SOURCES,
   type ConversionRoute,
+  type DepositValue,
 } from "@getsome/funding";
 import type { AccountOnAh } from "~~/lib/coinage-live";
-import { cashToAmountInput } from "../../utils/cash";
-import type { RequestRef } from "../../utils/request-index";
-import { fundingAmountStatus, type FundingAmountRules } from "../selection";
+import { POLKADOT_CHAIN } from "~~/lib/config";
+import { cashToAmountInput, fmtCash } from "../../utils/cash";
+import { requestRefOf, type RequestRef } from "../../utils/request-index";
+import { formatFundingAmount, fundingAmountStatus, type FundingAmountRules } from "../selection";
 import {
   burnerAddressOf,
+  continuedHandoff,
   conversionRouteOf,
+  effectiveSourceId,
   isFinished,
+  isFoundDeposit,
   isTopUp,
   type RequestRecord,
+  type TopUpRecord,
+  type WorkerHandoffPayload,
 } from "./model";
+
+/** What a found deposit is called wherever a top-up's route is named. */
+export const FOUND_DEPOSIT_LABEL = "Found deposit";
 
 /** Finished top-ups' accounts are read at most this often. */
 export const FOUND_CHECK_MS = 86_400_000;
@@ -66,11 +76,28 @@ export interface HeldToken {
   amount: bigint;
 }
 
-/** The top-ups one read covers: every finished one, most recent first, up to the limit. */
+/** The account a request runs on, whatever its round: its source and its trade number. */
+const accountOf = (ref: RequestRef): string => `${effectiveSourceId(ref)}#${ref.tradeN}`;
+
+/** Whether two requests run on the same account. */
+export const onSameAccount = (a: RequestRef, b: RequestRef): boolean =>
+  accountOf(a) === accountOf(b);
+
+/** The top-ups one read covers: the first top-up of every account, once finished, most recent
+ *  first, up to the limit. An account is read once, under that top-up, and not at all while a
+ *  found deposit on it is still open. */
 export function finishedTopUps(records: readonly RequestRecord[]): FinishedTopUp[] {
-  return records
-    .filter(isTopUp)
-    .filter(isFinished)
+  const topUps = records.filter(isTopUp);
+  const open = new Set(
+    topUps
+      .filter((record) => isFoundDeposit(record.ref) && !isFinished(record))
+      .map((record) => accountOf(record.ref)),
+  );
+  return topUps
+    .filter(
+      (record) =>
+        !isFoundDeposit(record.ref) && isFinished(record) && !open.has(accountOf(record.ref)),
+    )
     .sort((a, b) => b.startedAt - a.startedAt)
     .flatMap((record) => {
       const address = burnerAddressOf(record);
@@ -146,10 +173,11 @@ export interface FoundDeposit {
   kind: "convert" | "ask";
   held: HeldToken;
   route: ConversionRoute;
-  /** The CASH the holding delivers after its own fees, base units. */
-  receive: bigint;
-  /** The CASH it would deliver at the rate a hundredth of it gets, base units. `receive` on a
-   *  fixed-rate route. */
+  /** What the holding is worth now: the CASH it delivers after its own fees, and the figures its
+   *  conversion is gated on. */
+  value: DepositValue;
+  /** The CASH it would deliver at the rate a hundredth of it gets, base units. What it delivers
+   *  on a fixed-rate route. */
   fair: bigint;
 }
 
@@ -184,10 +212,11 @@ export const sizeQuoteAmounts = (amount: bigint): [bigint, bigint] => [amount, a
 export function foundDeposit(
   held: HeldToken,
   route: ConversionRoute,
-  receive: bigint,
+  value: DepositValue,
   quoted: readonly (bigint | null)[] | null,
 ): FoundDeposit | null {
-  if (quoted === null) return { kind: "convert", held, route, receive, fair: receive };
+  const { receive } = value;
+  if (quoted === null) return { kind: "convert", held, route, value, fair: receive };
   const [whole, hundredth] = sizeQuoteAmounts(held.amount);
   const [wholeOut, hundredthOut] = quoted;
   if (!wholeOut || !hundredthOut) return null;
@@ -199,7 +228,112 @@ export function foundDeposit(
     kind: lost * 10_000n > fairRate * FOUND_MAX_LOSS_BPS ? "ask" : "convert",
     held,
     route,
-    receive,
+    value,
     fair: lost > 0n ? (receive * fairRate) / wholeRate : receive,
   };
 }
+
+/**
+ * The claim and fee-payment ids one request on an account may use, counted from its round times
+ * this. The worker derives a claim's id from the account's key and a counter that starts at the
+ * hand-off's offset, and the page derives a trapped top-up's fee payment the same way; a top-up
+ * uses three claim ids by itself, and one more of either kind each time the user tries again, so
+ * no request reaches the next one's.
+ */
+export const CLAIM_IDS_PER_ROUND = 1_000_000;
+
+/** The highest offset the worker takes on a hand-off. */
+const MAX_CLAIM_ID_OFFSET = 2 ** 31;
+
+/** Where a request's claim and fee-payment ids start: at none for an account's first top-up. */
+export const claimIdOffsetOf = (ref: RequestRef): number => (ref.round ?? 0) * CLAIM_IDS_PER_ROUND;
+
+/** The found deposit a find on `first`'s account becomes: the round after the highest any of
+ *  `taken`, the requests and worker jobs known on any account, has there. A round is never used
+ *  twice, since the worker keeps the terms of a job it has seen. Null once the account has no
+ *  round left whose ids the worker takes. */
+export function nextFoundDeposit(
+  first: RequestRef,
+  taken: readonly RequestRef[],
+): RequestRef | null {
+  const rounds = taken.filter((ref) => onSameAccount(ref, first)).map((ref) => ref.round ?? 0);
+  const next = requestRefOf(first.sourceId, first.tradeN, Math.max(0, ...rounds) + 1);
+  return claimIdOffsetOf(next) > MAX_CLAIM_ID_OFFSET ? null : next;
+}
+
+/** The hand-off a found deposit converts with, its deposit window still the first top-up's:
+ *  that top-up's own, for the account's key and chains, with the route and the figures of what
+ *  was found, claim ids of its own, and no hold of the claim to the target, so that it takes
+ *  every whole cent on the account. */
+export function foundDepositHandoff(
+  find: FoundDeposit,
+  first: WorkerHandoffPayload,
+  ref: RequestRef,
+): WorkerHandoffPayload {
+  const { exactClaim: _exact, ...own } = first;
+  return {
+    ...continuedHandoff(own, find.route, find.value),
+    claimIdOffset: claimIdOffsetOf(ref),
+  };
+}
+
+/** A found deposit's source as its record names it: the direct network, and the token its route
+ *  converts. */
+export const foundDepositSource = (route: ConversionRoute): { chain: string; asset: string } => ({
+  chain: POLKADOT_CHAIN.chain,
+  asset: directAssetName(depositTokenOf(route)),
+});
+
+/** The record a found deposit starts from, waiting for a deposit that is already there: the
+ *  account's reading moves it on. A direct deposit of the token found, asked for the CASH it
+ *  delivers, under `handoff`'s deposit window. */
+export function foundDepositRecord(
+  find: FoundDeposit,
+  ref: RequestRef,
+  handoff: WorkerHandoffPayload,
+  now: number,
+): TopUpRecord {
+  const { address, amount, token } = find.held;
+  const formatted = formatFundingAmount(amount, depositTokenOf(find.route).decimals);
+  return {
+    schema: 2,
+    kind: "top-up",
+    ref,
+    rev: 0,
+    updatedAt: now,
+    amountHuman: fmtCash(find.value.receive),
+    ...foundDepositSource(find.route),
+    sourceAmount: formatted,
+    sourceSymbol: token,
+    startedAt: now,
+    depositAddress: address,
+    tradeN: ref.tradeN,
+    sourceId: effectiveSourceId(ref),
+    route: "crypto",
+    deposit: {
+      address,
+      amount: amount.toString(),
+      formatted,
+      assetSymbol: token,
+      expiresAt: handoff.depositExpiresAt,
+    },
+    deadline: { depositExpiresAt: handoff.depositExpiresAt, source: "route" },
+    handoff,
+    conversion: find.route,
+    status: { kind: "awaiting-deposit" },
+    rail: { provider: "manual", status: "waiting", stage: "waiting", updatedAt: now },
+    witnesses: {},
+  };
+}
+
+/** A found deposit that ended with its money still on the account, as its record tells it: no
+ *  conversion was ever prepared for it, so nothing was claimed or trapped either. */
+export const endedUnsent = (record: TopUpRecord): boolean =>
+  isFoundDeposit(record.ref) &&
+  (record.status.kind === "failed" ||
+    record.status.kind === "expired" ||
+    record.status.kind === "cancelled") &&
+  record.conversionPreparedAt === undefined &&
+  record.converted === undefined &&
+  record.claimRegisteredAt === undefined &&
+  record.recovery === undefined;

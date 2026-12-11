@@ -1,8 +1,11 @@
 import { describe, expect, it } from "vitest";
 import { cryptoRequestRef, projectCryptoTopUps } from "../app/funding/crypto-top-ups";
+import { projectMeldTopUps } from "../app/funding/meld-top-ups";
 import { migrateRecord } from "../app/funding/requests/migrate";
 import type { Observation, RequestRecord, WorkerJobView } from "../app/funding/requests/model";
 import { reduce } from "../app/funding/requests/reducer";
+import { directRoute } from "../app/funding/timeline/direct";
+import { timelineRouteOf } from "../app/funding/timeline/timelines";
 import type { ActiveFlowRecord } from "../app/stores/session";
 import { requestRefOf } from "../app/utils/request-index";
 
@@ -175,5 +178,23 @@ describe("crypto top-up adapter", () => {
       record({ tradeN: 7, amountHuman: "30", startedAt: 110, sourceId: "dot-assethub" }, 200),
     ];
     expect(projectCryptoTopUps(records).map(({ id }) => id)).toEqual(["crypto:dot-assethub#7"]);
+  });
+
+  it("lists a found deposit under its own name, whatever its account was first paid with", () => {
+    const first = record(
+      { tradeN: 7, amountHuman: "25", startedAt: 100, sourceId: "meld-card" },
+      200,
+    );
+    const found = { ...first, ref: requestRefOf("meld-card", 7, 1) };
+
+    expect(projectCryptoTopUps([first, found])).toMatchObject([
+      { id: "crypto:meld-card#7/1", route: "crypto", label: "Found deposit" },
+    ]);
+    expect(
+      projectCryptoTopUps([record({ tradeN: 8, amountHuman: "5", startedAt: 100 }, 200)])[0],
+    ).not.toHaveProperty("label");
+    expect(cryptoRequestRef("crypto:meld-card#7/1")).toEqual(found.ref);
+    expect(projectMeldTopUps([first, found]).map(({ id }) => id)).toEqual(["card:meld-card#7"]);
+    expect(timelineRouteOf(found)).toBe(directRoute);
   });
 });

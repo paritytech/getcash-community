@@ -439,8 +439,6 @@ export async function createHostedCoinageWorld(args: {
   route: ConversionRoute;
   /** Which request's burner to derive; omit for a new one (see CoinageSessionArgs.tradeN). */
   tradeN?: number;
-  /** A re-opened request's round (see createCoinageSession.round). */
-  round?: number;
   /** Fiat rail and its source id, when the fiat route drives this run. */
   rail?: FundingRail;
   sourceId?: SourceId;
@@ -455,7 +453,6 @@ export async function createHostedCoinageWorld(args: {
     sourceId: args.sourceId ?? DEFAULT_SOURCE_ID,
     ...(args.rail ? { rail: args.rail } : {}),
     ...(args.tradeN === undefined ? {} : { tradeN: args.tradeN }),
-    ...(args.round === undefined ? {} : { round: args.round }),
     ...(args.staleFlowMs === undefined ? {} : { staleFlowMs: args.staleFlowMs }),
     route: args.route,
     hostLocalStorage: storage,

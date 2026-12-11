@@ -17,12 +17,19 @@ import {
 import { depositWindowFor, fundingSelectorConfig } from "../funding/config";
 import {
   finishedTopUps,
+  claimIdOffsetOf,
+  endedUnsent,
   flaggedTokenReads,
   FOUND_CHECK_MS,
   foundDeposit,
+  foundDepositHandoff,
+  foundDepositRecord,
+  foundDepositSource,
   heldTokens,
   isFind,
   NATIVE_UNIT,
+  nextFoundDeposit,
+  onSameAccount,
   ownTokenReads,
   sizeQuoteAmounts,
   worthPricing,
@@ -57,6 +64,7 @@ import {
   handoffSaleOf,
   isDirectDeposit,
   isFinished,
+  isFoundDeposit,
   isTopUp,
   isWithdrawSourceId,
   isWithdrawal,
@@ -482,19 +490,42 @@ type WorkerJob = {
   external?: unknown;
   feeRate?: unknown;
   exactClaim?: unknown;
+  claimIdOffset?: unknown;
   createdAt?: number;
   armedAt?: number;
 };
 
-/** Every worker job, keyed by workerSessionId; {} when there are none. */
+/** Every worker job, keyed by workerSessionId; {} when there are none. Throws when the worker's
+ *  blob cannot be read. */
+async function readStoredJobs(): Promise<Record<string, WorkerJob>> {
+  const raw = await (await getRecordStorage()).read(WORKER_JOBS_KEY);
+  return raw === null ? {} : (JSON.parse(raw) as Record<string, WorkerJob>);
+}
+
+/** Every worker job, as `readStoredJobs` reads them; {} when the read fails. */
 async function readWorkerJobs(): Promise<Record<string, WorkerJob>> {
   try {
-    const raw = await (await getRecordStorage()).read(WORKER_JOBS_KEY);
-    return raw === null ? {} : (JSON.parse(raw) as Record<string, WorkerJob>);
+    return await readStoredJobs();
   } catch {
     return {};
   }
 }
+
+/** The stored job never sent the deposit on: its funding leg is not over, it prepared no submit,
+ *  and none is in a block or owed its answer. */
+const sentNothingOn = (job: WorkerJob | undefined): boolean =>
+  job?.done === false &&
+  job.conversion == null &&
+  job.submitting == null &&
+  job.state?.xcmSubmitted === false &&
+  job.state.nonceAtSubmit == null;
+
+/** The job stopped with the deposit still on its account, and the worker moves it no more. */
+const stoppedUnsent = (job: WorkerJob): boolean => job.phase === "failed" && sentNothingOn(job);
+
+/** The job can still move money: it has not failed, and its claim has not landed. */
+const jobLive = (job: WorkerJob): boolean =>
+  job.phase !== "failed" && !(job.done === true && job.claim?.phase === "claimed");
 
 /** The deposit the job followed in a best block, when every field is there. */
 function depositSeenOf(job: WorkerJob): DepositInBlock | undefined {
@@ -854,6 +885,7 @@ function handoffOf(job: WorkerJob): WorkerHandoffPayload | undefined {
     keepNativeForFees,
     ...(isString(job.quotedDeposit) ? { quotedDeposit: job.quotedDeposit } : {}),
     ...(job.exactClaim === true ? { exactClaim: true } : {}),
+    ...(isNumber(job.claimIdOffset) ? { claimIdOffset: job.claimIdOffset } : {}),
     ...route,
   };
 }
@@ -986,7 +1018,9 @@ function recordFromWithdrawJob(sessionId: string, job: WithdrawJob): WithdrawalR
 }
 
 /** A record for a job the surface has no record of, the "chain knows, cache does not" case; it
- *  renders with generic labels. Null when the job lacks what a record needs. */
+ *  renders with generic labels. A found deposit's is a direct deposit of the token its job
+ *  converts, whatever its account was first paid with. Null when the job lacks what a record
+ *  needs. */
 function recordFromJob(sessionId: string, job: WorkerJob): TopUpRecord | null {
   const ref = refOfSessionId(sessionId);
   const { settleAmount, createdAt } = job;
@@ -1004,6 +1038,8 @@ function recordFromJob(sessionId: string, job: WorkerJob): TopUpRecord | null {
   // The default window counts from the arming, as the worker's own expiry does.
   const armedAt = isNumber(job.armedAt) ? job.armedAt : startedAt;
   const handoff = handoffOf(job);
+  const found = isFoundDeposit(ref);
+  const route = found ? "crypto" : routeOf(sourceId);
   return {
     schema: 2,
     kind: "top-up",
@@ -1011,21 +1047,23 @@ function recordFromJob(sessionId: string, job: WorkerJob): TopUpRecord | null {
     rev: 0,
     updatedAt: startedAt,
     amountHuman: fmtCash(BigInt(settleAmount)),
-    ...displaySourceOf(sourceId),
+    ...(found && handoff !== undefined
+      ? foundDepositSource(recordedRoute(handoff))
+      : displaySourceOf(sourceId)),
     startedAt,
     ...(isString(job.burnerAddress) ? { depositAddress: job.burnerAddress } : {}),
     tradeN: ref.tradeN,
     sourceId,
     ...(railExpiry === null ? {} : { depositExpiresAt: railExpiry }),
-    route: routeOf(sourceId),
+    route,
     deadline:
       railExpiry === null
-        ? { depositExpiresAt: armedAt + depositWindowFor(routeOf(sourceId)), source: "route" }
+        ? { depositExpiresAt: armedAt + depositWindowFor(route), source: "route" }
         : { depositExpiresAt: railExpiry, source: "rail" },
     ...(handoff === undefined ? {} : { handoff }),
     status: { kind: "awaiting-deposit" },
     rail: {
-      provider: railProviderOf(sourceId),
+      provider: found ? "manual" : railProviderOf(sourceId),
       status: "waiting",
       stage: "waiting",
       updatedAt: startedAt,
@@ -1355,8 +1393,8 @@ export const useRequestsStore = defineStore("requests", () => {
     });
   }
 
-  /** Deletes the record from the host store, memory and the index: the tombstone reap's only
-   *  deletion. */
+  /** Deletes the record from the host store, memory and the index: the tombstone reap's
+   *  deletion, and that of a found deposit let go. */
   function remove(ref: RequestRef): Promise<void> {
     const key = requestRefKey(ref);
     return enqueue(key, async () => {
@@ -1443,7 +1481,9 @@ export const useRequestsStore = defineStore("requests", () => {
       // A cancelled request whose record is gone must not come back as a pending row.
       if (!job || known.has(sessionId) || job.failure === "cancelled") continue;
       const record = recordFromJob(sessionId, job);
-      if (record !== null) adopt(sessionId, record);
+      // Nor a found deposit let go with its money still on the account.
+      if (record === null || (isFoundDeposit(record.ref) && stoppedUnsent(job))) continue;
+      adopt(sessionId, record);
     }
     for (const [sessionId, job] of Object.entries(withdrawJobs)) {
       if (!job || known.has(sessionId) || job.failure === "cancelled") continue;
@@ -1912,15 +1952,6 @@ export const useRequestsStore = defineStore("requests", () => {
     return view.phase === "failed";
   }
 
-  /** The stored job never sent the deposit on: its funding leg is not over, it prepared no submit,
-   *  and none is in a block or owed its answer. */
-  const sentNothingOn = (job: WorkerJob | undefined): boolean =>
-    job?.done === false &&
-    job.conversion == null &&
-    job.submitting == null &&
-    job.state?.xcmSubmitted === false &&
-    job.state.nonceAtSubmit == null;
-
   /** Whether the buyer emptied the top-up's own account: a read within `CANCEL_CONFIRM_MS` found
    *  nothing in any direct token, and the job read after it still sent nothing on, since the
    *  worker stores a submit before it leaves. A read that failed or did not answer leaves that
@@ -2055,7 +2086,8 @@ export const useRequestsStore = defineStore("requests", () => {
         : refused || previous.status === "partiallyClaimed" || paymentOutOfRound(recovery)
           ? previous.attempt + 1
           : previous.attempt;
-    const idHex = recoveryPaymentIdFor(recovery.claimerHex, attempt);
+    // A found deposit's ids start past those of every earlier request on its account.
+    const idHex = recoveryPaymentIdFor(recovery.claimerHex, claimIdOffsetOf(ref) + attempt);
     // The ask is on record before the stamp, so no poll reads the host between the two, and let
     // go on every way out of here that does not reach the host.
     recoveryAsks.add(key);
@@ -3148,7 +3180,7 @@ export const useRequestsStore = defineStore("requests", () => {
         route.tier === "pool"
           ? await read("size read", () => quotePoolOut(route, sizeQuoteAmounts(amount)))
           : null;
-      return foundDeposit(holding, route, value.receive, quoted);
+      return foundDeposit(holding, route, value, quoted);
     };
 
     const found: FoundDeposit[] = [];
@@ -3162,7 +3194,7 @@ export const useRequestsStore = defineStore("requests", () => {
           decisions.push(`${line}: ignore`);
         } else {
           found.push(find);
-          decisions.push(`${line}: ${find.kind}, receive ${find.receive}, fair ${find.fair}`);
+          decisions.push(`${line}: ${find.kind}, receive ${find.value.receive}, fair ${find.fair}`);
         }
       } catch (e) {
         complete = false;
@@ -3183,22 +3215,109 @@ export const useRequestsStore = defineStore("requests", () => {
     return found;
   }
 
+  /** Makes a top-up of each find that converts by itself, one for an account: a record under the
+   *  account's first top-up and its next round, with the hand-off the worker converts it with,
+   *  written as the reading that found the money leaves it, its deposit seen. The hand-off step
+   *  sends it; nothing is sent from here. The round is one no record and no worker job has, the
+   *  worker's blob read anew. Left for a later read: a second find on an account, an account
+   *  with a found deposit still open or a job the worker can still move, and one whose first
+   *  top-up kept no hand-off. True when any was made. */
+  async function registerFoundDeposits(
+    found: readonly FoundDeposit[],
+    now: number,
+  ): Promise<boolean> {
+    const converting = found.filter(({ kind }) => kind === "convert");
+    if (converting.length === 0) return false;
+    const jobs = Object.entries(await readStoredJobs()).flatMap(([sessionId, job]) => {
+      const ref = refOfSessionId(sessionId);
+      return ref === null ? [] : [{ ref, job }];
+    });
+    let registered = false;
+    for (const find of converting) {
+      const first = find.held.ref;
+      const left = (why: string): void =>
+        devLog(
+          "requests",
+          `found deposit on ${requestRefKey(first)} left: ${why}`,
+          undefined,
+          "warn",
+        );
+      if (!finishedTopUps(records.value).some(({ ref }) => sameRequestRef(ref, first))) {
+        left("its account has one open");
+        continue;
+      }
+      if (jobs.some(({ ref, job }) => onSameAccount(ref, first) && jobLive(job))) {
+        left("the worker has a job on its account");
+        continue;
+      }
+      const record = get(first);
+      if (record === undefined || !isTopUp(record) || record.handoff === undefined) {
+        left("its first top-up kept no hand-off");
+        continue;
+      }
+      const taken = [...records.value, ...jobs].map(({ ref }) => ref);
+      const ref = nextFoundDeposit(first, taken);
+      if (ref === null) {
+        left("its account has no round left");
+        continue;
+      }
+      const handoff = withFreshDepositWindow(
+        foundDepositHandoff(find, record.handoff, ref),
+        "crypto",
+        now,
+      );
+      // What the pass knows of it: the worker has no job for it, and its money is on the account.
+      const known: Observation[] = [
+        { source: "worker", at: now, job: null },
+        chainReading(find.held.amount, now),
+      ];
+      try {
+        await create(ref, known.reduce(reduce, foundDepositRecord(find, ref, handoff, now)));
+        registered = true;
+      } catch (e) {
+        left(messageOf(e));
+      }
+    }
+    return registered;
+  }
+
+  /** Lets go of every found deposit that ended with its money still on the account: its record
+   *  is deleted, so the next daily read finds the money again and values it anew. Never the one
+   *  on screen, nor one whose job sent anything on or can still move: the worker's blob is read
+   *  anew, and a read that fails deletes nothing. */
+  async function dropUnsentFoundDeposits(): Promise<void> {
+    if (sandboxed.value) return;
+    const ended = topUps.value.filter(
+      (record) => endedUnsent(record) && requestRefKey(record.ref) !== foreground.value,
+    );
+    if (ended.length === 0) return;
+    const jobs = await readStoredJobs();
+    for (const { ref } of ended) {
+      const job = jobs[workerSessionId(ref)];
+      if (job !== undefined && !stoppedUnsent(job)) continue;
+      await remove(ref);
+      devLog("requests", `found deposit ${requestRefKey(ref)} let go: nothing was sent`);
+    }
+  }
+
   /** Reconcile step 6: the worker is handed every open request it lost, off screen only. The
    *  pass waits for the worker's heartbeat once, up to `WORKER_READY_MS`, and skips every send
    *  when it never comes. A job it has no record of, or one that gave up a deposit now back,
    *  gets the request's stored hand-off as it is; a job it expired after the buyer paid gets it
    *  with a fresh deadline, because the worker keeps the hand-off's own; a legacy record without
-   *  a hand-off builds one hosted world to obtain it, stores it and lets the world go. Nothing
-   *  here observes the record: the worker's answer arrives with the next job read. A failure is
-   *  noted on the entry and the next reconcile tries again. */
+   *  a hand-off builds one hosted world to obtain it, stores it and lets the world go. A found
+   *  deposit is sent on screen too, since no world of its own hands it over, and only ever with
+   *  the hand-off its record carries. Nothing here observes the record: the worker's answer
+   *  arrives with the next job read. A failure is noted on the entry and the next reconcile tries
+   *  again. */
   async function handOffLostRequests(now: number): Promise<void> {
     if (sandboxed.value) return;
     if (!isHosted()) return;
     const lost = records.value.flatMap((record) => {
       const reason = lostHandoff(record);
-      return reason === null || requestRefKey(record.ref) === foreground.value
-        ? []
-        : [{ record, reason }];
+      const ownWorld =
+        requestRefKey(record.ref) === foreground.value && !isFoundDeposit(record.ref);
+      return reason === null || ownWorld ? [] : [{ record, reason }];
     });
     if (lost.length === 0) return;
     const [
@@ -3278,6 +3397,9 @@ export const useRequestsStore = defineStore("requests", () => {
                 : record.handoff;
             await sendWithdrawHandoff(worker, sessionId, payload);
           } else {
+            if (record.handoff === undefined && isFoundDeposit(ref)) {
+              throw new Error("the found deposit kept no hand-off");
+            }
             const stored = record.handoff ?? (await buildHandoff(record));
             const payload =
               reason === "expired" ? withFreshDepositWindow(stored, record.route, now) : stored;
@@ -3617,6 +3739,17 @@ export const useRequestsStore = defineStore("requests", () => {
     );
 
     try {
+      await dropUnsentFoundDeposits();
+    } catch (e) {
+      devLog(
+        "requests",
+        `reconcile (${reason}): found deposits step failed: ${messageOf(e)}`,
+        undefined,
+        "warn",
+      );
+    }
+
+    try {
       await readChain(reason, now, blobs.jobs);
     } catch (e) {
       devLog(
@@ -3684,9 +3817,11 @@ export const useRequestsStore = defineStore("requests", () => {
     syncJobPoll();
     syncTick();
 
-    // Last, so that no other step waits on the day's read.
+    // Last, so that no other step waits on the day's read. What it registers is handed to the
+    // worker by the pass that follows.
     try {
-      await readFinishedTopUps(reason, now);
+      const found = await readFinishedTopUps(reason, now);
+      if (found !== null && (await registerFoundDeposits(found, now))) reconcileAgain = true;
     } catch (e) {
       devLog(
         "requests",

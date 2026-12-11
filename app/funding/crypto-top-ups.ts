@@ -6,7 +6,8 @@ import { useSessionStore } from "../stores/session";
 import { networkIcon, tokenIcon } from "../utils/icons";
 import { parseRequestRefKey, requestRefKey, type RequestRef } from "../utils/request-index";
 import { isCryptoSourceId } from "./source-ids";
-import type { TopUpRecord } from "./requests/model";
+import { FOUND_DEPOSIT_LABEL } from "./requests/found-deposits";
+import { isFoundDeposit, type TopUpRecord } from "./requests/model";
 import { rowStateOf } from "./requests/views";
 import { listHeadline, listProgress } from "./timeline/list";
 import {
@@ -43,9 +44,14 @@ function topUpDetails(record: CryptoTopUpRecord): FundingTopUpDetails {
   };
 }
 
+/** A request the crypto rail runs: one under a crypto source, and every found deposit, whatever
+ *  its account was first paid with. */
+const isCryptoRef = (ref: RequestRef): boolean =>
+  isFoundDeposit(ref) || isCryptoSourceId(ref.sourceId);
+
 /** Whether the record belongs to the crypto rail. */
 export function isCryptoRecord(record: Pick<TopUpRecord, "ref">): boolean {
-  return isCryptoSourceId(record.ref.sourceId);
+  return isCryptoRef(record.ref);
 }
 
 export function projectCryptoTopUps(
@@ -63,6 +69,7 @@ export function projectCryptoTopUps(
         id: cryptoTopUpId(ref),
         amount: record.amountHuman,
         route: "crypto" as const,
+        ...(isFoundDeposit(ref) ? { label: FOUND_DEPOSIT_LABEL } : {}),
         startedAt: record.startedAt,
         progress,
         ...(timeline === undefined ? {} : { timeline }),
@@ -79,7 +86,7 @@ export function cryptoRequestRef(id: string): RequestRef | null {
   const match = /^crypto:(.*)$/.exec(id);
   if (match === null) return null;
   const ref = parseRequestRefKey(match[1]!);
-  return ref !== null && isCryptoSourceId(ref.sourceId) ? ref : null;
+  return ref !== null && isCryptoRef(ref) ? ref : null;
 }
 
 export function useCryptoTopUpAdapter(): FundingTopUpAdapter {

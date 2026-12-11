@@ -61,6 +61,8 @@ export type FundingTopUp = Readonly<{
   /** Money leaving the balance (a withdrawal): the rows sign it "-" and never green it. */
   debit?: boolean;
   route: FundingRoute;
+  /** What the rows call it, when that is not its route's own name. */
+  label?: string;
   startedAt: number;
   progress: FundingTopUpProgress;
   /** The top-up's timeline, once it opened with the deposit. */
@@ -157,7 +159,7 @@ export function projectFundingTopUps(
       amount: topUp.amount,
       ...(topUp.debit === undefined ? {} : { debit: topUp.debit }),
       route: topUp.route,
-      routeLabel: route?.label ?? topUp.route,
+      routeLabel: topUp.label ?? route?.label ?? topUp.route,
       routeIcon: route?.icon ?? "",
       estimate: route?.estimate ?? "",
       startedAt: topUp.startedAt,

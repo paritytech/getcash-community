@@ -101,6 +101,14 @@ describe("funding top-up projections", () => {
     });
   });
 
+  it("names a top-up by its own label, running and in history, when it has one", () => {
+    const labelled = [topUps[1], topUps[3]].map((topUp) => ({ ...topUp, label: "Found deposit" }));
+    const sections = projectFundingTopUps(labelled, fundingSelectorConfig);
+
+    expect(sections.inProgress[0]?.routeLabel).toBe("Found deposit");
+    expect(sections.past[0]?.routeLabel).toBe("Found deposit");
+  });
+
   it("lists a settled top-up as history only, never as running", () => {
     const settledOnly = projectFundingTopUps([topUps[2]!], fundingSelectorConfig);
     const settled = projectFundingTopUps(

@@ -2,7 +2,7 @@
 // last, so that a top-up shown on two screens never moves back on either.
 
 import { requestRefKey } from "../../utils/request-index";
-import type { TopUpRecord } from "../requests/model";
+import { isFoundDeposit, type TopUpRecord } from "../requests/model";
 import { isMeldSourceId, meldMethodFor, type MeldMethod } from "../source-ids";
 import { directRoute } from "./direct";
 import { meldBankRoute, meldCardRoute } from "./meld";
@@ -22,10 +22,13 @@ const MELD_ROUTES: Readonly<Record<MeldMethod, TimelineRoute>> = {
   bank: meldBankRoute,
 };
 
-/** The route of a top-up: Meld card or bank by its source, else a direct deposit. */
+/** The route of a top-up: Meld card or bank by its source, else a direct deposit, as every found
+ *  deposit is. */
 export function timelineRouteOf(record: Pick<TopUpRecord, "ref">): TimelineRoute {
   const { sourceId } = record.ref;
-  return isMeldSourceId(sourceId) ? MELD_ROUTES[meldMethodFor(sourceId)] : directRoute;
+  return !isFoundDeposit(record.ref) && isMeldSourceId(sourceId)
+    ? MELD_ROUTES[meldMethodFor(sourceId)]
+    : directRoute;
 }
 
 /** A top-up's timeline at `now`; absent until it opens, unless the top-up ended before. */

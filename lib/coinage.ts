@@ -991,9 +991,6 @@ export async function createCoinageSession(
     deriveEntropy: ParityDeriveEntropy;
     /** The product's worker: the only driver of this session's funding and claim. */
     worker: WorkerLike;
-    /** A re-opened request's round, when it has one: part of its worker job's id, never of its
-     *  burner. */
-    round?: number;
     /** The conversion tier, decided once by the caller before the rail was built and frozen into
      *  the hand-off here. This world takes no part in the decision. */
     route: ConversionRoute;
@@ -1131,7 +1128,7 @@ export async function createCoinageSession(
 
   // Set on dispose: ends the worker poll and the settle wait for this session.
   const stop = { aborted: false };
-  const sessionId = workerSessionId({ sourceId: args.sourceId, tradeN, round: args.round });
+  const sessionId = workerSessionId({ sourceId: args.sourceId, tradeN });
 
   const session = createPayment({
     // The burner is its own recipient; core uses this only to key the flow slot and the claim

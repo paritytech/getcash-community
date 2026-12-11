@@ -5,7 +5,7 @@ import { useFundingProgressClock } from "../composables/useFundingProgressClock"
 import { useRequestsStore } from "../stores/requests";
 import { DEPOSIT_EXPIRED_REASON, useSessionStore } from "../stores/session";
 import { parseRequestRefKey, requestRefKey, type RequestRef } from "../utils/request-index";
-import type { TopUpRecord } from "./requests/model";
+import { isFoundDeposit, type TopUpRecord } from "./requests/model";
 import { rowStateOf } from "./requests/views";
 import type { FundingRoute } from "./selection";
 import { isMeldSourceId, meldMethodFor, meldSourceIdFor, type MeldMethod } from "./source-ids";
@@ -67,7 +67,8 @@ export function projectMeldTopUps(
 ): FundingTopUp[] {
   return records.flatMap((record) => {
     const { ref } = record;
-    if (!isMeldSourceId(ref.sourceId)) return [];
+    // Money found on a fiat top-up's account is the crypto rail's.
+    if (isFoundDeposit(ref) || !isMeldSourceId(ref.sourceId)) return [];
     const method = meldMethodFor(ref.sourceId);
     const route: FundingRoute = method;
     const timeline = timelineOf(record, now);
@@ -99,7 +100,10 @@ export function useMeldTopUpAdapter(): FundingTopUpAdapter {
   const requests = useRequestsStore();
   const now = useFundingProgressClock(() =>
     requests.openTopUps.some(
-      (record) => isMeldSourceId(record.ref.sourceId) && !FINISHED.has(record.status.kind),
+      (record) =>
+        !isFoundDeposit(record.ref) &&
+        isMeldSourceId(record.ref.sourceId) &&
+        !FINISHED.has(record.status.kind),
     )
       ? TIMELINE_CADENCE_MS
       : null,

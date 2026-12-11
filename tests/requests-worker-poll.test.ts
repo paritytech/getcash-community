@@ -434,6 +434,35 @@ describe("requests store: the worker poll", () => {
     ]);
   });
 
+  it("a found deposit's job with no record comes back as one, on any account", async () => {
+    const found = requestRefOf("meld-card", 3, 1);
+    await seed(
+      [],
+      JSON.stringify({
+        "meld-card:3/1": {
+          ...AWAITING_JOB,
+          sessionId: "meld-card:3/1",
+          label: "onramp:eph:meld-card:3",
+          tier: "psm",
+          external: "USDT",
+          feeRate: 0,
+          claimIdOffset: 1_000_000,
+        },
+      }),
+    );
+    const requests = useRequestsStore();
+    await requests.reconcile("boot");
+
+    expect(requests.get(found)).toMatchObject({
+      ref: found,
+      chain: "Polkadot",
+      asset: "USDT",
+      route: "crypto",
+      rail: { provider: "manual" },
+      handoff: { label: "onramp:eph:meld-card:3", tier: "psm", claimIdOffset: 1_000_000 },
+    });
+  });
+
   it("poll stops when every entry is settled", async () => {
     vi.useFakeTimers();
     await seed([awaitingDepositCryptoRecord], AWAITING_JOB_BLOB);

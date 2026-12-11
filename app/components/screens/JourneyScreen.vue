@@ -402,6 +402,7 @@ const { success, successShown, successPlaying, drawn, band } = useJourneySuccess
           :class="{ 'journey-amount-in': successPlaying }"
         />
       </p>
+      <p v-if="topUp?.label" class="text-paragraph-l text-fg-secondary">{{ topUp.label }}</p>
       <div v-if="settledWhen" :class="{ 'journey-date-in': successPlaying }">
         <p class="text-paragraph-l text-fg-secondary">{{ settledWhen }}</p>
       </div>

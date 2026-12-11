@@ -14,6 +14,7 @@ import {
   DIRECT_SLIPPAGE_PCT,
   recordedRoute,
   type ConversionRoute,
+  type DepositValue,
   type FundingStep,
   type RecoveryToken,
   type Stable,
@@ -229,6 +230,35 @@ export interface WorkerHandoffPayload {
    *  worker's gate checks for this rather than re-pricing the fees, which would move the bar under
    *  a deposit already sized against it. Absent on a payload from before it was recorded. */
   quotedDeposit?: string;
+  /** A found deposit only: where the worker starts counting its claim attempts, so that none
+   *  takes an id an earlier top-up on the same account claimed under. */
+  claimIdOffset?: number;
+}
+
+/** The hand-off the worker converts a continued deposit with: the request's own, with the new
+ *  target, the new route, and the figures its gate reads. */
+export function continuedHandoff(
+  handoff: WorkerHandoffPayload,
+  route: ConversionRoute,
+  value: DepositValue,
+): WorkerHandoffPayload {
+  const {
+    external: _e,
+    feeRate: _f,
+    quotedDeposit: _q,
+    tier: _t,
+    keepAliveNative: _k,
+    askRoundingNative: _r,
+    ...rest
+  } = handoff;
+  return {
+    ...rest,
+    settleAmount: value.receive.toString(),
+    remoteFeeBuffer: value.remoteFeeBuffer.toString(),
+    keepNativeForFees: value.keepNativeForFees.toString(),
+    ...route,
+    ...(value.quotedDeposit === undefined ? {} : { quotedDeposit: value.quotedDeposit.toString() }),
+  };
 }
 
 /** A fact the top-up timeline measures time from that has no time of its own on the record: a
@@ -953,9 +983,13 @@ export const burnerAddressOf = (
 ): string | null =>
   record.handoff?.burnerAddress ?? record.deposit?.address ?? record.depositAddress ?? null;
 
-/** A top-up the buyer pays by sending a Polkadot token straight to its account. */
+/** A top-up made of money found on a finished top-up's account: the one with a round. */
+export const isFoundDeposit = (ref: RequestRef): boolean => ref.round !== undefined;
+
+/** A top-up paid by a Polkadot token sent straight to its account: one the buyer starts that
+ *  way, and every found deposit, whatever its account was first paid with. */
 export const isDirectDeposit = (record: Pick<TopUpRecord, "ref">): boolean =>
-  isDirectSourceId(effectiveSourceId(record.ref));
+  isFoundDeposit(record.ref) || isDirectSourceId(effectiveSourceId(record.ref));
 
 /**
  * The balance at which a direct deposit counts as arrived: the figure the worker converts at, not

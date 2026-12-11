@@ -1,24 +1,36 @@
 // The rules of the daily read of finished top-ups' accounts: which top-ups it covers, what each
-// round asks of the chain, what the answers say each account holds, and what becomes of each
-// holding.
+// round asks of the chain, what the answers say each account holds, what becomes of each
+// holding, and the top-up a holding that converts becomes.
 
 import { describe, expect, it } from "vitest";
 import { TOKENS } from "@getsome/core";
-import type { ConversionRoute } from "@getsome/funding";
+import type { ConversionRoute, DepositValue } from "@getsome/funding";
 import {
+  CLAIM_IDS_PER_ROUND,
+  claimIdOffsetOf,
+  endedUnsent,
   finishedTopUps,
   flaggedTokenReads,
   FOUND_CHECK_LIMIT,
   foundDeposit,
+  foundDepositHandoff,
+  foundDepositRecord,
   heldTokens,
   isFind,
+  nextFoundDeposit,
   ownTokenReads,
   worthPricing,
   type FinishedTopUp,
+  type FoundDeposit,
   type HeldToken,
 } from "../app/funding/requests/found-deposits";
 import { migrateRecord } from "../app/funding/requests/migrate";
-import type { RequestRecord, TopUpRecord } from "../app/funding/requests/model";
+import {
+  isDirectDeposit,
+  type RequestRecord,
+  type TopUpRecord,
+  type WorkerHandoffPayload,
+} from "../app/funding/requests/model";
 import { requestRefOf } from "../app/utils/request-index";
 import type { AccountOnAh } from "../lib/coinage-live";
 import { awaitingDepositCryptoRecord, FIXTURE_NOW, settledCardRecord } from "./fixtures/requests";
@@ -105,6 +117,24 @@ describe("finished top-ups' accounts", () => {
         paidIn: TOKENS.PAS,
       },
     ]);
+  });
+
+  it("reads an account once, under its first top-up, and not while a found deposit on it is open", () => {
+    const found = (tradeN: number, round: number, record: TopUpRecord): TopUpRecord => ({
+      ...record,
+      ref: requestRefOf("dot-assethub", tradeN, round),
+    });
+    const running = migrateRecord(awaitingDepositCryptoRecord, requestRefOf("dot-assethub", 2), 0);
+
+    const checked = finishedTopUps([
+      settled("dot-assethub", 1, 30),
+      found(1, 1, settled("dot-assethub", 1, 20)),
+      settled("dot-assethub", 2, 10),
+      found(2, 1, settled("dot-assethub", 2, 5)),
+      found(2, 2, running as TopUpRecord),
+    ]);
+
+    expect(checked.map(({ ref }) => ref)).toEqual([requestRefOf("dot-assethub", 1)]);
   });
 
   it("stops at the limit, keeping the most recent", () => {
@@ -197,6 +227,11 @@ describe("what becomes of a holding", () => {
     token,
     amount,
   });
+  const worth = (receive: bigint): DepositValue => ({
+    receive,
+    remoteFeeBuffer: 0n,
+    keepNativeForFees: 0n,
+  });
 
   it("is not priced under the minimum: a stable at face value, the native at its price", () => {
     expect(worthPricing(holding("USDT", 12_000n), null, RULES)).toBe(false);
@@ -215,25 +250,153 @@ describe("what becomes of a holding", () => {
     // A hundredth of it, 100, trades one for one.
     const held = holding("DOT", 10_000n);
 
-    expect(foundDeposit(held, POOL, 980_000_000n, [9_800n, 100n])).toEqual({
+    expect(foundDeposit(held, POOL, worth(980_000_000n), [9_800n, 100n])).toEqual({
       kind: "convert",
       held,
       route: POOL,
-      receive: 980_000_000n,
+      value: worth(980_000_000n),
       fair: 1_000_000_000n,
     });
-    expect(foundDeposit(held, POOL, 979_900_000n, [9_799n, 100n])?.kind).toBe("ask");
+    expect(foundDeposit(held, POOL, worth(979_900_000n), [9_799n, 100n])?.kind).toBe("ask");
   });
 
   it("never asks on a fixed rate", () => {
     const held = holding("USDT", 5_000_000_000n);
 
-    expect(foundDeposit(held, USDT_ROUTE, 4_999_990_000n, null)).toEqual({
+    expect(foundDeposit(held, USDT_ROUTE, worth(4_999_990_000n), null)).toEqual({
       kind: "convert",
       held,
       route: USDT_ROUTE,
-      receive: 4_999_990_000n,
+      value: worth(4_999_990_000n),
       fair: 4_999_990_000n,
     });
+  });
+});
+
+describe("the top-up a found deposit becomes", () => {
+  const FIRST = requestRefOf("meld-card", 7);
+  const NOW = FIXTURE_NOW;
+  /** The hand-off of the card top-up the account was made for. */
+  const FIRST_HANDOFF: WorkerHandoffPayload = {
+    label: "onramp:eph:meld-card:7",
+    burnerAddress: "account",
+    depositExpiresAt: NOW - 86_400_000,
+    settleAmount: "50000000",
+    underlyingAssetId: 1337,
+    peopleParaId: 1004,
+    assetHubGenesis: `0x${"aa".repeat(32)}`,
+    peopleGenesis: `0x${"bb".repeat(32)}`,
+    remoteFeeBuffer: "500000000",
+    keepNativeForFees: "100000000",
+    keepAliveNative: "100000000",
+    askRoundingNative: "5",
+    exactClaim: true,
+    tier: "pool",
+  };
+  const find: FoundDeposit = {
+    kind: "convert",
+    held: { ref: FIRST, address: "account", token: "USDT", amount: 25_000_000n },
+    route: USDT_ROUTE,
+    value: {
+      receive: 24_990_000n,
+      remoteFeeBuffer: 10_000n,
+      keepNativeForFees: 0n,
+      quotedDeposit: 25_000_000n,
+    },
+    fair: 24_990_000n,
+  };
+
+  it("takes the round after the highest any record or worker job has on its account", () => {
+    const taken = [
+      FIRST,
+      requestRefOf("meld-card", 7, 1),
+      requestRefOf("meld-card", 7, 3),
+      requestRefOf("meld-card", 8, 9),
+      requestRefOf("meld-bank", 7, 5),
+    ];
+
+    expect(nextFoundDeposit(FIRST, [FIRST])).toEqual(requestRefOf("meld-card", 7, 1));
+    expect(nextFoundDeposit(FIRST, taken)).toEqual(requestRefOf("meld-card", 7, 4));
+    // A legacy ref with no source runs on the default source's account.
+    expect(
+      nextFoundDeposit(requestRefOf(undefined, 2), [requestRefOf("dot-assethub", 2, 1)]),
+    ).toEqual(requestRefOf(undefined, 2, 2));
+  });
+
+  it("gives each round claim ids of its own, up to the worker's ceiling", () => {
+    const offsets = [FIRST, requestRefOf("meld-card", 7, 1), requestRefOf("meld-card", 7, 2)].map(
+      claimIdOffsetOf,
+    );
+    expect(offsets).toEqual([0, CLAIM_IDS_PER_ROUND, 2 * CLAIM_IDS_PER_ROUND]);
+
+    const last = Math.floor(2 ** 31 / CLAIM_IDS_PER_ROUND);
+    expect(nextFoundDeposit(FIRST, [requestRefOf("meld-card", 7, last - 1)])).toEqual(
+      requestRefOf("meld-card", 7, last),
+    );
+    expect(nextFoundDeposit(FIRST, [requestRefOf("meld-card", 7, last)])).toBeNull();
+  });
+
+  it("converts with the account's key, the route and figures of what was found, and claims every cent", () => {
+    const ref = requestRefOf("meld-card", 7, 2);
+
+    expect(foundDepositHandoff(find, FIRST_HANDOFF, ref)).toEqual({
+      label: "onramp:eph:meld-card:7",
+      burnerAddress: "account",
+      depositExpiresAt: FIRST_HANDOFF.depositExpiresAt,
+      settleAmount: "24990000",
+      underlyingAssetId: 1337,
+      peopleParaId: 1004,
+      assetHubGenesis: FIRST_HANDOFF.assetHubGenesis,
+      peopleGenesis: FIRST_HANDOFF.peopleGenesis,
+      remoteFeeBuffer: "10000",
+      keepNativeForFees: "0",
+      quotedDeposit: "25000000",
+      tier: "psm",
+      external: "USDT",
+      feeRate: 0,
+      claimIdOffset: 2 * CLAIM_IDS_PER_ROUND,
+    });
+  });
+
+  it("starts as a direct deposit of the token found, asked for the CASH it delivers", () => {
+    const ref = requestRefOf("meld-card", 7, 1);
+    const handoff = { ...foundDepositHandoff(find, FIRST_HANDOFF, ref), depositExpiresAt: NOW + 5 };
+
+    const record = foundDepositRecord(find, ref, handoff, NOW);
+
+    expect(record).toMatchObject({
+      ref,
+      amountHuman: "24.99",
+      chain: "Polkadot",
+      asset: "USDT",
+      sourceAmount: "25",
+      sourceSymbol: "USDT",
+      startedAt: NOW,
+      depositAddress: "account",
+      route: "crypto",
+      deposit: { address: "account", amount: "25000000", formatted: "25", assetSymbol: "USDT" },
+      deadline: { depositExpiresAt: NOW + 5, source: "route" },
+      handoff,
+      conversion: USDT_ROUTE,
+      status: { kind: "awaiting-deposit" },
+      rail: { provider: "manual" },
+    });
+    expect(isDirectDeposit(record)).toBe(true);
+  });
+
+  it("is let go once it ended with nothing sent, and kept otherwise", () => {
+    const ref = requestRefOf("meld-card", 7, 1);
+    const record = foundDepositRecord(find, ref, FIRST_HANDOFF, NOW);
+    const expired: TopUpRecord = { ...record, status: { kind: "expired", at: NOW } };
+
+    expect(endedUnsent(record)).toBe(false);
+    expect(endedUnsent(expired)).toBe(true);
+    expect(
+      endedUnsent({ ...expired, status: { kind: "failed", at: NOW, recoverable: true } }),
+    ).toBe(true);
+    expect(endedUnsent({ ...expired, conversionPreparedAt: NOW })).toBe(false);
+    expect(endedUnsent({ ...expired, claimRegisteredAt: NOW })).toBe(false);
+    // The first top-up on the account is never one.
+    expect(endedUnsent({ ...expired, ref: FIRST })).toBe(false);
   });
 });
