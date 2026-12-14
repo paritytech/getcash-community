@@ -79,7 +79,8 @@ A refund lands in the device's Intents account as the origin token, held by inte
    valid until its address closes, ready to take the next refund of that token there.
 3. A quote paid from that account (`depositType: INTENTS`, refunds back to it) into the forwarder. Its deposit address is an
    Intents account, and `checkQuote` checks it like any other quote, 1Click's signature and the 72 hour close included.
-4. `POST /v0/generate-intent` returns the one intent to sign: a `transfer` of the quoted amount to that deposit address.
+4. `POST /v0/generate-intent` returns the one intent to sign: a `transfer` of the quoted amount to that deposit address, with
+   the address's close as its deadline. It takes no deadline of its own (`property deadline should not exist`).
 5. `checkIntent` refuses anything else: another receiver, token or amount, a second intent, a message for the receiver, another
    signer or verifier, a deadline after the address closes, and a payload that is not the compact JSON of what it checked (a
    key given twice reads as its last value here, but another parser may take the first). The refund key signs the payload as
@@ -179,6 +180,10 @@ quoted price minAmountOut is a hard floor.
 ## Next
 
 - A first `recover` with a real balance (a few USDC from Solana into the Intents account), and the same path back to the
-  user's own wallet on the origin chain.
+  user's own wallet on the origin chain. The same run can show whether 1Click runs a transfer whose deadline is the requested
+  one rather than the close: it simulates such a payload like its own, and if it runs it, a transfer that misses the swap
+  expires instead of staying valid for 72 hours. Refunds into the Intents account carry no fee either way.
+- Remember in the app which refunded swap each `recover` moved. The old swap's status keeps reporting its refund, so a retry
+  could move it again out of a later refund of the same token; the balance check only stops that when nothing else is there.
 - Tie each NEAR swap to its Snowbridge deposit in the app (by forwarder and amounts, since deliveries before one trigger merge).
 - A partner key on a backend, then a first small mainnet swap per source.
