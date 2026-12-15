@@ -1,10 +1,14 @@
-// The parts of the 1Click API (NEAR Intents) the NEAR leg uses: tokens, quote, status and deposit submit. Field names follow the
-// OpenAPI spec 0.1.10 (https://1click.chaindefuser.com/docs/v0/openapi.yaml) and what the live API returns.
+// The parts of the 1Click API (NEAR Intents) the NEAR leg uses: tokens, quote, status, deposit submit, and the signed intents
+// that move an Intents balance. Field names follow the OpenAPI spec 0.1.10 (https://1click.chaindefuser.com/docs/v0/openapi.yaml)
+// and what the live API returns.
 
 export const ONE_CLICK_URL = "https://1click.chaindefuser.com";
 
 export type SwapType = "EXACT_INPUT" | "EXACT_OUTPUT" | "FLEX_INPUT";
 export type RefundType = "ORIGIN_CHAIN" | "INTENTS";
+// ORIGIN_CHAIN: the user sends to an address on the origin chain. INTENTS: the deposit address is an Intents account, funded by a
+// transfer intent signed by the account that holds the balance.
+export type DepositType = "ORIGIN_CHAIN" | "INTENTS";
 export type SwapStatus = "PENDING_DEPOSIT" | "KNOWN_DEPOSIT_TX" | "INCOMPLETE_DEPOSIT" | "PROCESSING" | "SUCCESS" | "REFUNDED" | "FAILED";
 
 // Only these end a swap. INCOMPLETE_DEPOSIT still becomes REFUNDED (or SUCCESS when topped up) at the requested deadline, and an
@@ -31,7 +35,7 @@ export type QuoteRequest = {
   // Basis points; on EXACT_OUTPUT it pads the input, on FLEX_INPUT it bounds both sides.
   slippageTolerance: number;
   originAsset: string;
-  depositType: "ORIGIN_CHAIN";
+  depositType: DepositType;
   destinationAsset: string;
   // Base units, as an integer string.
   amount: string;
@@ -106,6 +110,14 @@ export type StatusResponse = {
   swapDetails: SwapDetails;
 };
 
+// A signed intent as intents.near takes it. `payload` is the JSON text that was signed, unchanged; `signature` is `secp256k1:` and
+// base58 of r || s || v.
+export type SignedIntent = { standard: "erc191"; payload: string; signature: string };
+
+export type GeneratedIntent = { intent: { standard: "erc191"; payload: string }; correlationId: string };
+
+export type SubmittedIntent = { intentHash: string; correlationId: string };
+
 export class OneClickError extends Error {
   constructor(
     readonly status: number,
@@ -149,6 +161,18 @@ export class OneClickClient {
   // Optional hint that a deposit was sent; it moves PENDING_DEPOSIT to KNOWN_DEPOSIT_TX before the indexer sees the transfer.
   submitDeposit(txHash: string, depositAddress: string): Promise<StatusResponse> {
     return this.call("POST", "/v0/deposit/submit", { txHash, depositAddress });
+  }
+
+  // For a quote with `depositType: INTENTS`: the intent that pays its deposit address from `signerId`'s Intents balance, for that
+  // account's key to sign unchanged. The spec lists partner authentication; the live API also answers without a key.
+  generateIntent(depositAddress: string, signerId: string): Promise<GeneratedIntent> {
+    return this.call("POST", "/v0/generate-intent", { type: "swap_transfer", standard: "erc191", signerId, depositAddress });
+  }
+
+  // 1Click simulates the signed intent on intents.near first and refuses it ("Signed intent simulation failed") when the signature
+  // or the balance does not hold.
+  submitIntent(signedData: SignedIntent): Promise<SubmittedIntent> {
+    return this.call("POST", "/v0/submit-intent", { type: "swap_transfer", signedData });
   }
 
   private async call<T>(method: "GET" | "POST", path: string, body?: unknown): Promise<T> {

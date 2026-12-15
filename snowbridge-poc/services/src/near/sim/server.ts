@@ -66,6 +66,17 @@ async function handle(sim: OneClickSim, request: IncomingMessage, response: Serv
     }
     case "POST /v0/deposit/submit":
       return send(response, 200, sim.submitDeposit(await readJson(request)));
+    case "POST /v0/generate-intent":
+      return send(response, 201, sim.generateIntent(await readJson(request)));
+    case "POST /v0/submit-intent":
+      return send(response, 201, await sim.submitIntent(await readJson(request)));
+    case "GET /sim/balance": {
+      // The simulator's stand-in for intents.near's mt_balance_of.
+      const account = url.searchParams.get("account");
+      const token = url.searchParams.get("token");
+      if (!account || !token) throw new SimRejection(400, "account and token are required");
+      return send(response, 200, { account, token, balance: sim.balance(account, token).toString() });
+    }
     case "POST /sim/deposit": {
       const { depositAddress, amount, txHash } = (await readJson(request)) as Record<string, unknown>;
       if (typeof depositAddress !== "string" || typeof amount !== "string" || !/^\d+$/.test(amount)) {

@@ -1,5 +1,5 @@
 import { getAddress, isAddress, isAddressEqual, type Address } from "viem";
-import { ADDRESS_OPEN_MS, type QuoteRequest, type QuoteResponse, type RefundType, type StatusResponse, type SwapType } from "./api";
+import { ADDRESS_OPEN_MS, type DepositType, type QuoteRequest, type QuoteResponse, type RefundType, type StatusResponse, type SwapType } from "./api";
 import { ONE_CLICK_QUOTE_KEY, verifyQuoteSignature } from "./signature";
 
 // 1Click echoes this BTC id but signs the quote as `1cs_v1:btc:native:coin` (Omni BTC), so its signature never verifies as
@@ -33,6 +33,9 @@ export type LegRequest = {
   // A dry quote prices the request and validates it, but opens no deposit address. 1Click has no testnet; this is how to try it.
   dry: boolean;
   referral?: string;
+  // ORIGIN_CHAIN (default): the user sends from the origin chain. INTENTS: the deposit address is an Intents account that the
+  // refund account pays with a signed transfer intent (intents.ts), which is how a refunded balance is moved on to the forwarder.
+  depositType?: DepositType;
 };
 
 export type LegQuote = {
@@ -80,7 +83,7 @@ export function buildQuoteRequest(request: LegRequest): QuoteRequest {
     swapType: request.swapType,
     slippageTolerance: request.slippageBps,
     originAsset: request.originAsset,
-    depositType: "ORIGIN_CHAIN",
+    depositType: request.depositType ?? "ORIGIN_CHAIN",
     destinationAsset: request.target.destinationAsset,
     amount: request.amount.toString(),
     refundTo: refundAddress(request.refund),

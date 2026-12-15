@@ -9,6 +9,7 @@ export const NEAR_ENV_KEYS = [
   "TRIGGER_URL",
   "NEAR_DESTINATION_ASSET",
   "NEAR_MIN_DELIVERY",
+  "NEAR_RPC_URL",
 ] as const;
 
 type Env = Record<string, string | undefined>;
