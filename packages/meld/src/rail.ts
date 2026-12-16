@@ -40,6 +40,8 @@ export interface MeldRailOptions {
   token?: MeldQuoteContext["token"];
   /** The method's fiat limits in `fiat`, from the corridor; see `MeldQuoteContext.limits`. */
   limits?: MeldQuoteContext["limits"];
+  /** How far over the target the quote's price search aims, percent. Default 1. */
+  marginPct?: number;
 }
 
 /** Default Meld payment-method code per UI category. Bank codes are region-specific. */
@@ -93,7 +95,7 @@ export function createMeldRail(opts: MeldRailOptions): MeldRail {
 
   return {
     getQuote(req: ReverseQuoteInput): Promise<Quote> {
-      return computeMeldQuote(opts.client, context, req);
+      return computeMeldQuote(opts.client, context, req, opts.marginPct);
     },
     async requestDepositAddress(args: OpenChannelArgs): Promise<DepositChannel> {
       // Capture happens on the provider's hosted page, shown in an in-app WebView.
