@@ -74,8 +74,10 @@ export function pickBestQuote(quotes: readonly MeldQuoteEntry[]): MeldQuoteEntry
 
 /** Correction passes after the first probe. */
 const MAX_SOLVE_ITERATIONS = 4;
-/** Fiat overshoot factor applied to each correction. */
-const SOLVE_BUFFER = 1.01;
+/** How far over the target each correction aims unless the caller says, percent. */
+const DEFAULT_SOLVE_MARGIN_PCT = 1;
+/** The overshoot a line is taken within when the margin is tighter than it, percent. */
+const MIN_ACCEPT_PCT = 0.3;
 /** How close a line's fiat must sit to a bound to count as priced at it (half a cent). */
 const BOUND_SLACK = 0.005;
 
@@ -124,14 +126,18 @@ async function probeRate(
 }
 
 /**
- * Solves the fiat for a target amount of the context's token. Returns a core Quote whose `source`
- * is that delivery and whose `raw` carries the chosen fiat line.
+ * Solves the fiat for a target amount of the context's token, each correction aiming `marginPct`
+ * over it. Returns a core Quote whose `source` is that delivery and whose `raw` carries the chosen
+ * fiat line.
  */
 export async function computeMeldQuote(
   client: MeldClientLike,
   ctx: MeldQuoteContext,
   req: ReverseQuoteInput,
+  marginPct = DEFAULT_SOLVE_MARGIN_PCT,
 ): Promise<Quote> {
+  const aim = 1 + marginPct / 100;
+  const accept = 1 + Math.max(marginPct, MIN_ACCEPT_PCT) / 100;
   const tokenAmount = toBaseUnits(ctx.token, req.target);
   const destinationAmount = formatBaseUnits(ctx.token, tokenAmount); // whole-token target, e.g. "19.62"
   const targetTokens = Number(destinationAmount);
@@ -166,8 +172,7 @@ export async function computeMeldQuote(
       }
       break;
     }
-    // Clears the target within the buffer's overshoot.
-    if (out >= targetTokens && out <= targetTokens * SOLVE_BUFFER) break;
+    if (out >= targetTokens && out <= targetTokens * accept) break;
     // What the target costs at this line's rate. A line at a bound that still misses the target
     // settles it: out of range is the buyer's answer, not a quote to send. A projection past a
     // bound from elsewhere does not, since a provider's fixed fee bends the line; it moves the
@@ -179,12 +184,14 @@ export async function computeMeldQuote(
     if (bounds.max !== undefined && need > bounds.max && paid >= bounds.max - BOUND_SLACK) {
       throw new MeldAmountOutOfRangeError("max", bounds.max.toFixed(2), need.toFixed(2), ctx.fiat);
     }
-    // Scale fiat by the target/out ratio (down on overshoot, up on undershoot), plus the buffer,
-    // held within the bounds.
+    // Scale fiat by the target/out ratio (down on overshoot, up on undershoot), plus the margin,
+    // rounded up to the cent and held within the bounds.
     const fiatGuess = Math.min(
-      Math.max(need * SOLVE_BUFFER, bounds.min ?? 0),
+      Math.max(Math.ceil(need * aim * 100) / 100, bounds.min ?? 0),
       bounds.max ?? Infinity,
     );
+    // The same amount would only be priced the same again.
+    if (fiatGuess === paid) break;
     let probe: MeldQuoteEntry;
     try {
       probe = await forwardBest(client, ctx, fiatGuess.toFixed(2));

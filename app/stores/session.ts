@@ -27,6 +27,7 @@ import {
 import { useProviderPage } from "../composables/useProviderPage";
 import { depositWindowFor } from "../funding/config";
 import { formatFundingAmount } from "../funding/selection";
+import { meldSolveMarginPct } from "../funding/meld-margin";
 import {
   continuedHandoff,
   conversionRouteOf,
@@ -807,6 +808,7 @@ export const useSessionStore = defineStore("session", () => {
         paymentMethodType,
         token,
         ...(currency === region.fiat ? { limits: { min, max } } : {}),
+        marginPct: meldSolveMarginPct(route),
       }),
     });
     return {

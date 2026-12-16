@@ -136,6 +136,20 @@ describe("computeMeldQuote (forward inversion)", () => {
     expect(reqs.length).toBeGreaterThan(1); // it iterated
   });
 
+  it("lands within 0.3% of the target on a 0.1% margin", async () => {
+    const quote = await computeMeldQuote(rateClient(0.3), CTX, twentyDot(), 0.1);
+    const out = Number((quote.raw as MeldQuoteRaw).provider.destinationAmount);
+    expect(out).toBeGreaterThanOrEqual(20);
+    expect(out).toBeLessThanOrEqual(20 * 1.003);
+  });
+
+  it("does not ask again an amount it was just priced at", async () => {
+    // 67.34 delivers a hair over the 1% it aimed for, and correcting it gives 67.34 again.
+    const reqs: MeldQuoteRequest[] = [];
+    await computeMeldQuote(rateClient(0.3, reqs), CTX, twentyDot());
+    expect(reqs.map((r) => r.sourceAmount)).toEqual(["20.00", "67.34"]);
+  });
+
   it("widens a sub-native (6-dec CASH) target to 10-dec native on the source amount", async () => {
     const quote = await computeMeldQuote(rateClient(1), CTX, {
       sourceId: "dot-assethub",
